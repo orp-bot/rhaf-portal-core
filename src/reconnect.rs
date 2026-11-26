@@ -357,6 +357,7 @@ pub(crate) fn publish_discovery(
     request: ForwardDiscoveryRequest,
     result: Result<DiscoveredForward, String>,
 ) -> Result<PublishedForwardUpdate, ForwardPublicationError> {
+    // Wanaku checks the request generation before publishing either outcome.
     let published = registry.publish_forward_discovery(request, result);
     match &published {
         Ok(update) => log_status(&update.forward, false, false),
