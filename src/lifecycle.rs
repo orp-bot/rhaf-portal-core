@@ -637,15 +637,24 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep the publication order and persistence assertions in one race scenario"
-    )]
     fn stale_reconnect_failure_preserves_newer_refresh_after_reload() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let backend = Arc::new(FilePersistence::new(dir.path().join("registry.json")));
-        let registry = RuntimeRegistry::with_persistence(backend.clone());
+        let path = dir.path().join("registry.json");
+        let registry = RuntimeRegistry::with_persistence(Arc::new(FilePersistence::new(&path)));
         let name = "forward";
+        register_unavailable_forward(&registry, name)?;
+        publish_refresh_before_stale_failure(&registry, name)?;
+
+        assert_refreshed_forward(&registry, name)?;
+        registry.flush_persistence(Duration::from_secs(2))?;
+        drop(registry);
+
+        let restored = RuntimeRegistry::with_persistence(Arc::new(FilePersistence::new(path)));
+        restored.load_persisted();
+        assert_refreshed_forward(&restored, name)
+    }
+
+    fn register_unavailable_forward(registry: &RuntimeRegistry, name: &str) -> Result<()> {
         let mut forward = target(name)?;
         forward.namespace = Some("base-all".to_owned());
         forward.available = false;
@@ -654,15 +663,21 @@ mod tests {
         let current = registry
             .begin_forward_refresh(name)
             .context("current probe")?;
-        registry.publish_forward_discovery(current, Err("current failure".to_owned()))?;
+        let failed =
+            registry.publish_forward_discovery(current, Err("current failure".to_owned()))?;
+        assert!(!failed.forward.available);
+        assert_eq!(
+            failed.forward.status_message.as_deref(),
+            Some("current failure")
+        );
+        Ok(())
+    }
+
+    fn publish_refresh_before_stale_failure(registry: &RuntimeRegistry, name: &str) -> Result<()> {
         let reconnect = registry
             .begin_forward_refresh(name)
             .context("reconnect probe")?;
         assert!(!reconnect.target().available);
-        assert_eq!(
-            reconnect.target().status_message.as_deref(),
-            Some("current failure")
-        );
 
         // Hold the failed reconnect's request until the manual refresh publishes.
         let manual = registry
@@ -688,14 +703,13 @@ mod tests {
             Err(ForwardPublicationError::Stale(name.to_owned())),
         );
 
-        registry.flush_persistence(Duration::from_secs(2))?;
-        let restored = RuntimeRegistry::with_persistence(backend);
-        restored.load_persisted();
-        for registry in [registry, restored] {
-            let forward = registry.get_forward(name).context("refreshed forward")?;
-            assert!(forward.available);
-            assert_eq!(forward.status_message, None);
-        }
+        Ok(())
+    }
+
+    fn assert_refreshed_forward(registry: &RuntimeRegistry, name: &str) -> Result<()> {
+        let forward = registry.get_forward(name).context("refreshed forward")?;
+        assert!(forward.available);
+        assert_eq!(forward.status_message, None);
         Ok(())
     }
 
