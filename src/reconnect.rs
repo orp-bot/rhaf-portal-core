@@ -1,4 +1,4 @@
-mod discovery;
+pub(crate) mod discovery;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,13 +12,16 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Dispatch, Event, Metadata, Subscriber};
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 use wanaku_infra::mcp_client::McpClientError;
-use wanaku_infra::registry::{DiscoveredForward, ForwardDiscoveryRequest, RuntimeRegistry};
+use wanaku_infra::registry::{
+    DiscoveredForward, ForwardDiscoveryRequest, ForwardPublicationError, PublishedForwardUpdate,
+    RuntimeRegistry,
+};
 use wanaku_types::credentials::{CredentialBinding, CredentialPurpose};
 use wanaku_types::persistence::RegistrySnapshot;
 use wanaku_types::registry::{BindingRegistry, ForwardEntry, ForwardRegistry};
 
 use self::discovery::{DiscoveryFailure, REDACTED_AUTH_PREFIX, discover};
-use rhaf_portal_core::lifecycle::{Lifecycle, validate_refresh};
+use crate::lifecycle::{Lifecycle, validate_refresh};
 
 const PUBLICATION_TARGET: &str = "wanaku_server::management::handlers";
 const MAX_RETRY_MULTIPLIER: u32 = 32;
@@ -82,8 +85,7 @@ fn auth_failure(forward: &ForwardEntry) -> bool {
     let Some(message) = forward.status_message.as_deref() else {
         return false;
     };
-    // Wanaku publishes only the redacted display message. Match its complete
-    // auth diagnostics so unrelated errors mentioning an HTTP code still retry.
+    // Older startup and management publishers expose only the display message.
     let required = McpClientError::AuthRequired {
         url: DISCOVERY_URL.to_owned(),
     }
@@ -92,12 +94,60 @@ fn auth_failure(forward: &ForwardEntry) -> bool {
         url: DISCOVERY_URL.to_owned(),
     }
     .to_string();
+    let has_discovery_binding = forward.binding_for(CredentialPurpose::Discovery).is_some();
     message.starts_with(REDACTED_AUTH_PREFIX)
         || message == scope
         || message == required
-        || (forward.binding_for(CredentialPurpose::Discovery).is_none()
+        || (!has_discovery_binding
             && message.strip_prefix(&required)
                 == Some(". Add a credential binding for discovery to this forward in wanaku.yaml"))
+        || (has_discovery_binding
+            && (matches_redacted_diagnostic(message, &required)
+                || matches_redacted_diagnostic(message, &scope))
+            && !matches_legacy_transient(message))
+}
+
+fn matches_legacy_transient(message: &str) -> bool {
+    [
+        McpClientError::Connection {
+            url: DISCOVERY_URL.to_owned(),
+            message: "MCP handshake failed".to_owned(),
+        },
+        McpClientError::Timeout {
+            url: DISCOVERY_URL.to_owned(),
+        },
+    ]
+    .iter()
+    .any(|error| matches_redacted_diagnostic(message, &error.to_string()))
+}
+
+fn matches_redacted_diagnostic(message: &str, expected: &str) -> bool {
+    const PLACEHOLDER: &str = "<redacted>";
+    let Some((prefix, rest)) = message.split_once(PLACEHOLDER) else {
+        return false;
+    };
+    // Match only a recognizable diagnostic. A fully redacted legacy status
+    // requires one typed probe because it can also represent a transient error.
+    if prefix.is_empty() && rest.is_empty() {
+        return false;
+    }
+    let Some(mut remaining) = expected.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut literals = rest.split(PLACEHOLDER).peekable();
+    while let Some(literal) = literals.next() {
+        let Some(gap) = remaining.get(1..) else {
+            return false;
+        };
+        if literals.peek().is_none() {
+            return gap.ends_with(literal);
+        }
+        let Some((_, tail)) = gap.split_once(literal) else {
+            return false;
+        };
+        remaining = tail;
+    }
+    false
 }
 
 pub fn invalidate_stale_auth_failures(
@@ -193,7 +243,11 @@ impl Reconnect {
         if same_configuration && auth_failure(target) {
             return Some(Retry::paused(target.clone(), bindings));
         }
-        if unchanged.is_some_and(|retry| !retry.ready(Instant::now(), self.interval)) {
+        if unchanged.is_some_and(|retry| {
+            let status_changed = retry.forward.status_message != target.status_message;
+            let replaced_denial = matches!(retry.schedule, Schedule::Paused) && status_changed;
+            !replaced_denial && !retry.ready(Instant::now(), self.interval)
+        }) {
             return previous;
         }
 
@@ -250,6 +304,70 @@ fn publish_probe(
     Some((published.forward, denied))
 }
 
+/// Discover and publish for callers that already serialize registry writes.
+#[doc(hidden)]
+pub async fn discover_and_publish(
+    request: ForwardDiscoveryRequest,
+    broker: &CredentialBroker,
+    audit_sink: Option<&dyn CredentialAuditSink>,
+) -> Result<PublishedForwardUpdate, ForwardPublicationError> {
+    let registry = request.registry().clone();
+    let result = Box::pin(discover(broker, audit_sink, &request)).await;
+    publish_discovery(
+        &registry,
+        request,
+        result.map_err(|failure| failure.message),
+    )
+}
+
+/// Probe one registered bootstrap forward after its credential bindings load.
+#[doc(hidden)]
+pub async fn discover_configured_forward(
+    registry: &RuntimeRegistry,
+    broker: &Arc<CredentialBroker>,
+    audit: &Arc<dyn CredentialAuditSink>,
+    name: &str,
+) {
+    let Some(request) = registry.begin_forward_refresh(name) else {
+        return;
+    };
+    if request
+        .target()
+        .binding_for(CredentialPurpose::Discovery)
+        .is_none()
+    {
+        let _ = Box::pin(discover_and_publish(request, broker, Some(audit.as_ref()))).await;
+        return;
+    }
+    // The upstream transport logs from its own spawned task. A dedicated
+    // current-thread runtime keeps raw events from bound discovery private.
+    let (broker, audit, subscriber) = (Arc::clone(broker), Arc::clone(audit), Dispatch::default());
+    if let Ok((request, result, _)) = tokio::task::spawn_blocking(move || {
+        discover_with_transport_logs(&broker, audit.as_ref(), request, subscriber)
+    })
+    .await
+    .inspect_err(|error| tracing::warn!(%error, "bootstrap forward discovery task failed"))
+    {
+        let _ = publish_discovery(registry, request, result.map_err(|failure| failure.message));
+    }
+}
+
+pub(crate) fn publish_discovery(
+    registry: &RuntimeRegistry,
+    request: ForwardDiscoveryRequest,
+    result: Result<DiscoveredForward, String>,
+) -> Result<PublishedForwardUpdate, ForwardPublicationError> {
+    let published = registry.publish_forward_discovery(request, result);
+    match &published {
+        Ok(update) => log_status(&update.forward, false, false),
+        Err(ForwardPublicationError::ReplacementFailed(message)) => {
+            tracing::warn!(target: PUBLICATION_TARGET, %message, "forward replacement discovery failed");
+        }
+        _ => {}
+    }
+    published
+}
+
 fn discover_with_transport_logs(
     broker: &CredentialBroker,
     audit: &dyn CredentialAuditSink,
@@ -269,7 +387,7 @@ fn discover_with_transport_logs(
                 message: "cannot create forward discovery runtime".to_owned(),
                 denied: false,
             })?;
-        runtime.block_on(discover(broker, audit, &request))
+        runtime.block_on(discover(broker, Some(audit), &request))
     });
     (request, result, failed.load(Ordering::Relaxed))
 }
@@ -322,9 +440,31 @@ fn is_transport_error(metadata: &Metadata<'_>) -> bool {
         && *metadata.level() == tracing::Level::ERROR
 }
 
+// The status publisher logs missing bindings with retry-aware severity. The
+// underlying credential audit runs independently of tracing.
+fn suppress_discovery_event(metadata: &Metadata<'_>) -> bool {
+    if !metadata.is_event() {
+        return false;
+    }
+    let fields = metadata.fields();
+    match metadata.target() {
+        "wanaku_infra::mcp_client" => {
+            fields.field("server_name").is_some() && fields.field("version").is_some()
+        }
+        "wanaku_infra::credentials::discovery" => {
+            *metadata.level() == tracing::Level::WARN
+                && fields.field("binding_id").is_some()
+                && fields.field("forward_id").is_some()
+                && fields.field("outcome").is_none()
+        }
+        _ => false,
+    }
+}
+
 impl Subscriber for TransportLogs {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        is_transport_error(metadata) || self.parent.enabled(metadata)
+        is_transport_error(metadata)
+            || (!suppress_discovery_event(metadata) && self.parent.enabled(metadata))
     }
 
     fn register_callsite(
@@ -333,6 +473,8 @@ impl Subscriber for TransportLogs {
     ) -> tracing::subscriber::Interest {
         if is_transport_error(metadata) {
             tracing::subscriber::Interest::always()
+        } else if suppress_discovery_event(metadata) {
+            tracing::subscriber::Interest::never()
         } else {
             self.parent.register_callsite(metadata)
         }
@@ -341,7 +483,7 @@ impl Subscriber for TransportLogs {
     fn event(&self, event: &Event<'_>) {
         if is_transport_error(event.metadata()) {
             self.failed.store(true, Ordering::Relaxed);
-        } else {
+        } else if !suppress_discovery_event(event.metadata()) {
             self.parent.event(event);
         }
     }
@@ -480,6 +622,36 @@ mod tests {
         }))?)
     }
 
+    #[tokio::test]
+    async fn adopts_legacy_redacted_denial_without_a_probe() -> Result<()> {
+        let registry = RuntimeRegistry::new();
+        let denial =
+            "MCP server at [redacted] rejected the credential: insufficient <redacted> (HTTP 403)";
+        let mut entry = forward(denial);
+        let binding = binding()?;
+        entry.credential_bindings.insert(
+            wanaku_types::credentials::CredentialPurpose::Discovery,
+            binding.id.clone(),
+        );
+        registry.register_binding(binding);
+        registry.register_forward(entry.clone());
+        let mut retries = HashMap::new();
+        reconnect(&registry).refresh_unavailable(&mut retries).await;
+        assert!(matches!(retries[&entry.name].schedule, Schedule::Paused));
+        assert_eq!(
+            registry
+                .get_forward(&entry.name)
+                .and_then(|stored| stored.status_message)
+                .as_deref(),
+            Some(denial)
+        );
+        for message in ["<redacted>", "<redacted> [redacted]<redacted>"] {
+            entry.status_message = Some(message.to_owned());
+            assert!(!auth_failure(&entry));
+        }
+        Ok(())
+    }
+
     #[test]
     fn binding_changes_invalidate_a_paused_retry() -> Result<()> {
         let registry = RuntimeRegistry::new();
@@ -499,6 +671,39 @@ mod tests {
         assert!(!paused.ready(Instant::now(), Duration::from_secs(1)));
         registry.register_binding(binding);
         assert!(!paused.matches(&entry, &referenced_bindings(&registry, &entry)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transient_refresh_releases_a_pause() -> Result<()> {
+        let registry = RuntimeRegistry::new();
+        let mut entry = forward("MCP server at [redacted] requires authentication (HTTP 401)");
+        entry.credential_bindings.insert(
+            wanaku_types::credentials::CredentialPurpose::Discovery,
+            "missing".to_owned(),
+        );
+        registry.register_forward(entry.clone());
+        let reconnect = reconnect(&registry);
+        let paused = reconnect
+            .refresh(&entry.name, None)
+            .await
+            .context("missing pause")?;
+        assert!(matches!(paused.schedule, Schedule::Paused));
+        registry.update_forward_if(
+            &entry.name,
+            |_| true,
+            |stored| {
+                stored.status_message = Some("manual refresh failed transiently".to_owned());
+            },
+        );
+        let retry = reconnect
+            .refresh(&entry.name, Some(paused))
+            .await
+            .context("missing retry")?;
+        assert!(matches!(
+            retry.schedule,
+            Schedule::Backoff { multiplier: 2, .. }
+        ));
         Ok(())
     }
 

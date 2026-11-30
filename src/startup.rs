@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
@@ -10,12 +11,183 @@ use praxis_core::config::Config;
 use wanaku_feature_audit::persistence::FileAuditPersistence;
 use wanaku_infra::credentials::CredentialBroker;
 use wanaku_infra::persistence::FilePersistence;
-use wanaku_server::app::{AppPersistence, AppResources};
+use wanaku_server::app::{App, AppPersistence, AppResources, AppSettings};
 use wanaku_types::audit::AuditPersistence;
 use wanaku_types::credentials::{CredentialBinding, NormalizedOrigin, ResolverRegistry};
 use wanaku_types::governance::{GovernanceConfig, GovernanceConfigError};
-use wanaku_types::persistence::{PersistenceBackend, RegistrySnapshot};
-use wanaku_types::registry::ForwardEntry;
+use wanaku_types::persistence::{PersistenceBackend, PersistenceError, RegistrySnapshot};
+use wanaku_types::registry::{DEFAULT_NAMESPACE, ForwardEntry, NamespaceEntry};
+
+const ASSEMBLY_ERROR: &str =
+    "Wanaku application assembly failed; check bootstrap feature and pipeline configuration";
+
+pub fn assemble_app(
+    settings: AppSettings<'_>,
+    mut resources: AppResources,
+    retained: &RegistrySnapshot,
+) -> Result<App> {
+    let Some(config) = settings.wanaku_config else {
+        return App::build(&settings, resources).map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR));
+    };
+    let forwards: Vec<ForwardEntry> = bootstrap_entries(config, "forwards")?;
+    if forwards.is_empty() {
+        return App::build(&settings, resources).map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR));
+    }
+    let config = separate_forward_discovery(config, &forwards, retained)?;
+    stage_forward_moves(&mut resources.persistence, &config, &forwards, retained)?;
+    let app = App::build(
+        &AppSettings {
+            wanaku_config: Some(&config),
+            ..settings
+        },
+        resources,
+    )
+    .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
+    register_and_discover(&app, forwards)?;
+    Ok(app)
+}
+
+fn stage_forward_moves(
+    persistence: &mut AppPersistence,
+    config: &serde_yaml::Value,
+    forwards: &[ForwardEntry],
+    retained: &RegistrySnapshot,
+) -> Result<()> {
+    let namespaces: Vec<NamespaceEntry> = bootstrap_entries(config, "namespaces")?;
+    let virtual_names: HashSet<_> = namespaces
+        .iter()
+        .filter(|namespace| namespace.is_virtual())
+        .map(|namespace| namespace.name.as_str())
+        .collect();
+    let replaced: HashSet<_> = forwards
+        .iter()
+        .map(|forward| forward.name.as_str())
+        .collect();
+    let moving: HashSet<_> = retained
+        .forwards
+        .iter()
+        .filter(|forward| {
+            replaced.contains(forward.name.as_str())
+                && virtual_names.contains(forward.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE))
+        })
+        .map(|forward| forward.name.clone())
+        .collect();
+    if !moving.is_empty()
+        && let Some(backend) = persistence.registry.take()
+    {
+        persistence.registry = Some(Arc::new(ConfiguredForwardPersistence { backend, moving }));
+    }
+    Ok(())
+}
+
+struct ConfiguredForwardPersistence {
+    backend: Arc<dyn PersistenceBackend>,
+    moving: HashSet<String>,
+}
+
+impl PersistenceBackend for ConfiguredForwardPersistence {
+    fn load(&self) -> Result<RegistrySnapshot, PersistenceError> {
+        let mut snapshot = self.backend.load()?;
+        // The configured definitions replace these entries before serving.
+        // Remove their old occupancy before App validates virtual namespaces.
+        snapshot
+            .forwards
+            .retain(|forward| !self.moving.contains(&forward.name));
+        Ok(snapshot)
+    }
+
+    fn save(&self, snapshot: &RegistrySnapshot) -> Result<(), PersistenceError> {
+        self.backend.save(snapshot)
+    }
+}
+
+fn separate_forward_discovery(
+    config: &serde_yaml::Value,
+    forwards: &[ForwardEntry],
+    retained: &RegistrySnapshot,
+) -> Result<serde_yaml::Value> {
+    let instances = config
+        .get("connector_instances")
+        .and_then(serde_yaml::Value::as_sequence);
+    let forward_names: HashSet<_> = forwards
+        .iter()
+        .map(|forward| forward.name.as_str())
+        .collect();
+    ensure!(
+        !instances.into_iter().flatten().any(|instance| {
+            instance
+                .get("name")
+                .and_then(serde_yaml::Value::as_str)
+                .is_some_and(|name| forward_names.contains(name))
+        }),
+        ASSEMBLY_ERROR
+    );
+    let mut stripped = config.clone();
+    let mapping = stripped.as_mapping_mut().context(ASSEMBLY_ERROR)?;
+    mapping.remove("forwards");
+    let namespaces = bootstrap_entries::<NamespaceEntry>(config, "namespaces")?;
+    let implicit = implicit_forward_namespaces(forwards, retained, &namespaces)?;
+    if !implicit.is_empty() {
+        let mut entries = mapping
+            .remove("namespaces")
+            .and_then(|value| value.as_sequence().cloned())
+            .unwrap_or_default();
+        entries.extend(implicit);
+        mapping.insert("namespaces".into(), serde_yaml::Value::Sequence(entries));
+    }
+    Ok(stripped)
+}
+
+fn implicit_forward_namespaces(
+    forwards: &[ForwardEntry],
+    retained: &RegistrySnapshot,
+    configured: &[NamespaceEntry],
+) -> Result<Vec<serde_yaml::Value>> {
+    // Wanaku registers a forward's concrete namespace before it validates
+    // virtual members. Keep that order even though Core owns discovery.
+    let mut known: HashSet<_> = configured
+        .iter()
+        .chain(&retained.namespaces)
+        .map(|namespace| namespace.name.as_str())
+        .chain(std::iter::once(DEFAULT_NAMESPACE))
+        .collect();
+    forwards
+        .iter()
+        .filter_map(|forward| forward.namespace.as_deref())
+        .filter(|namespace| known.insert(namespace))
+        .map(|namespace| {
+            serde_yaml::to_value(std::collections::HashMap::from([("name", namespace)]))
+        })
+        .collect::<std::result::Result<_, _>>()
+        .map_err(Into::into)
+}
+
+fn register_and_discover(app: &App, mut forwards: Vec<ForwardEntry>) -> Result<()> {
+    for forward in &mut forwards {
+        forward.available = false;
+        app.registry
+            .try_register_forward(forward.clone())
+            .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
+        tracing::info!(forward = %forward.name, "registered forward from config");
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("cannot create forward discovery runtime")?;
+    runtime.block_on(async {
+        for forward in forwards {
+            tracing::info!(forward = %forward.name, "discovering from forward");
+            Box::pin(rhaf_portal_core::reconnect::discover_configured_forward(
+                &app.registry,
+                &app.broker,
+                &app.audit_sink,
+                &forward.name,
+            ))
+            .await;
+        }
+    });
+    Ok(())
+}
 
 const DIAGNOSTIC_SECTIONS: [&str; 13] = [
     "forwards",
@@ -323,11 +495,84 @@ mod lifecycle_bootstrap_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use anyhow::Context as _;
     use rhaf_portal_core::lifecycle::Lifecycle;
     use wanaku_infra::persistence::FilePersistence;
     use wanaku_infra::registry::RuntimeRegistry;
 
-    use super::validate_lifecycle_bootstrap;
+    use super::{
+        AppPersistence, NamespaceEntry, PersistenceBackend, RegistrySnapshot, bootstrap_entries,
+        separate_forward_discovery, stage_forward_moves, validate_lifecycle_bootstrap,
+    };
+
+    #[test]
+    fn bootstrap_discovery_keeps_implicit_virtual_members() -> anyhow::Result<()> {
+        let config = serde_yaml::from_str(
+            "forwards: [{name: probe, address: 'http://127.0.0.1', namespace: service}]\n\
+             namespaces: [{name: combined, members: [service]}]",
+        )?;
+        let forwards = bootstrap_entries(&config, "forwards")?;
+        let config = separate_forward_discovery(&config, &forwards, &Default::default())?;
+        assert!(config.get("forwards").is_none());
+        let namespaces: Vec<wanaku_types::registry::NamespaceEntry> =
+            bootstrap_entries(&config, "namespaces")?;
+        assert!(
+            namespaces
+                .iter()
+                .any(|namespace| namespace.name == "service" && !namespace.is_virtual())
+        );
+        assert!(
+            namespaces
+                .iter()
+                .any(|namespace| namespace.name == "combined"
+                    && namespace.members.as_deref() == Some(&["service".to_owned()]))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bootstrap_discovery_rejects_connector_name_conflict() -> anyhow::Result<()> {
+        let config = serde_yaml::from_str(
+            "forwards: [{name: probe, address: 'http://127.0.0.1'}]\n\
+             connector_instances: [{name: probe}]",
+        )?;
+        let forwards = bootstrap_entries(&config, "forwards")?;
+        assert!(separate_forward_discovery(&config, &forwards, &Default::default()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bootstrap_stages_moves_before_validating_virtual_namespaces() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let backend = Arc::new(FilePersistence::new(directory.path().join("registry.json")));
+        let old = serde_yaml::from_str(
+            "forwards: [{name: probe, address: 'http://127.0.0.1', namespace: former}]",
+        )?;
+        let retained = RegistrySnapshot {
+            forwards: bootstrap_entries(&old, "forwards")?,
+            ..RegistrySnapshot::default()
+        };
+        backend.save(&retained)?;
+        let mut persistence = AppPersistence {
+            registry: Some(backend),
+            ..AppPersistence::default()
+        };
+        let config = serde_yaml::from_str(
+            "forwards: [{name: probe, address: 'http://127.0.0.1', namespace: current}]\n\
+             namespaces: [{name: current}, {name: former, members: [current]}]",
+        )?;
+        let forwards = bootstrap_entries(&config, "forwards")?;
+        stage_forward_moves(&mut persistence, &config, &forwards, &retained)?;
+        let backend = persistence.registry.context("registry backend missing")?;
+        let registry = RuntimeRegistry::with_persistence(backend);
+        registry.load_persisted();
+        for namespace in bootstrap_entries::<NamespaceEntry>(&config, "namespaces")? {
+            registry
+                .try_register_namespace(namespace)
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn bootstrap_preserves_namespace_only_reservations() -> anyhow::Result<()> {

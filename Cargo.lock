@@ -4611,6 +4611,7 @@ dependencies = [
  "quixotic-plecostomus-core",
  "reqwest 0.13.5",
  "rhaf-api",
+ "rmcp",
  "serde",
  "serde_json",
  "tempfile",

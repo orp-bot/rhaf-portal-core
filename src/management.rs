@@ -1,4 +1,5 @@
 mod forwards;
+mod raw_forward;
 
 #[cfg(test)]
 mod guard_tests;
@@ -107,28 +108,11 @@ impl ManagementService {
     }
 
     async fn dispatch_wanaku(&self, ctx: &HttpContext<'_>) -> Response<Vec<u8>> {
-        if !matches!(ctx.method, "POST" | "PUT" | "DELETE")
-            || ![
-                "/api/v1/forwards",
-                "/api/v1/namespaces",
-                "/api/v1/tools",
-                "/api/v1/resources",
-                "/api/v1/prompts",
-                "/api/v1/tool-handlers",
-                "/api/v1/agents",
-            ]
-            .iter()
-            .any(|prefix| {
-                ctx.path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            })
-        {
+        if !uses_lifecycle_guard(ctx) {
             return self.wanaku.dispatch(ctx).await;
         }
 
-        // Wanaku's raw registration endpoint performs its own discovery and
-        // publication. Keep its entire delegation serialized with reservations.
+        // Serialize raw writes and forward discovery with lifecycle reservations.
         let _commit = self.forwards.lifecycle.commit_guard().await;
         if raw_lifecycle_conflict(self.forwards.lifecycle.registry(), ctx) {
             return json_err(
@@ -136,8 +120,30 @@ impl ManagementService {
                 "record is reserved by the RHAF lifecycle",
             );
         }
+        if let Some(response) = self.forwards.dispatch_raw_forward(ctx).await {
+            return response;
+        }
         self.wanaku.dispatch(ctx).await
     }
+}
+
+fn uses_lifecycle_guard(ctx: &HttpContext<'_>) -> bool {
+    matches!(ctx.method, "POST" | "PUT" | "DELETE")
+        && [
+            "/api/v1/forwards",
+            "/api/v1/namespaces",
+            "/api/v1/tools",
+            "/api/v1/resources",
+            "/api/v1/prompts",
+            "/api/v1/tool-handlers",
+            "/api/v1/agents",
+        ]
+        .iter()
+        .any(|prefix| {
+            ctx.path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
 fn raw_lifecycle_conflict(registry: &RuntimeRegistry, ctx: &HttpContext<'_>) -> bool {
