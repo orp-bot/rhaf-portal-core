@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use reqwest::Method;
 use serde_json::json;
 
-use super::{Expected, Harness, process::ExitPolicy};
+use super::{Expected, Harness};
 
 impl Harness {
     pub async fn verify_observational_deny_and_storage_failure(
@@ -14,11 +14,9 @@ impl Harness {
     ) -> Result<()> {
         let directory = self.evidence.join("governance-data");
         let process = self
-            .start(
+            .start_mcp_core(
                 self.core_command(&self.config(), &directory),
                 "governance.log",
-                &self.management_url("/api/v1/tools"),
-                ExitPolicy::Core,
             )
             .await?;
         self.register_forward().await?;

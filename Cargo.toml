@@ -44,7 +44,7 @@ thiserror = "2"
 tracing = "0.1.44"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 # All Wanaku crates use the same pinned revision. The admin UI is disabled.
 wanaku-server = { git = "https://github.com/wanaku-ai/wanaku", rev = "532d4eeff47b00b388c69cabbe2786562b113b93", default-features = false }
 wanaku-infra = { git = "https://github.com/wanaku-ai/wanaku", rev = "532d4eeff47b00b388c69cabbe2786562b113b93" }

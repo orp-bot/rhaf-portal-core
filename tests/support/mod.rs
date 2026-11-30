@@ -117,18 +117,31 @@ impl Harness {
         policy: ExitPolicy,
     ) -> Result<Running> {
         let mut process = Running::spawn(command, &self.evidence.join(log), policy)?;
-        process.wait_ready(&self.http, ready).await?;
+        process
+            .wait_ready(async || self.http.ready(ready).await)
+            .await?;
         Ok(process)
     }
 
     pub async fn start_core(&self, log: &str) -> Result<Running> {
-        self.start(
-            self.core_command(&self.config(), &self.data_dir()),
-            log,
-            &self.management_url("/api/v1/tools"),
-            ExitPolicy::Core,
-        )
-        .await
+        self.start_mcp_core(self.core_command(&self.config(), &self.data_dir()), log)
+            .await
+    }
+
+    async fn start_mcp_core(&self, command: Command, log: &str) -> Result<Running> {
+        let mut process = self
+            .start(
+                command,
+                log,
+                &self.management_url("/api/v1/tools"),
+                ExitPolicy::Core,
+            )
+            .await?;
+        process
+            .wait_ready(async || tokio::net::TcpStream::connect(self.mcp).await.is_ok())
+            .await
+            .context("MCP listener did not become ready")?;
+        Ok(process)
     }
 
     pub async fn start_fixture(&self) -> Result<Running> {
