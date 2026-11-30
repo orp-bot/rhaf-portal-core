@@ -15,7 +15,7 @@ use clap::Parser;
 
 const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    " (Wanaku 2a4271a9a559b5150fa4b71b586cb0bf09a83baf)"
+    " (Wanaku 532d4eeff47b00b388c69cabbe2786562b113b93)"
 );
 
 const ASSEMBLY_ERROR: &str =
@@ -123,7 +123,7 @@ mod tests {
             .split_once('\n')
             .context("server dependency line missing")?;
         let unpinned = format!(
-            "{before}wanaku-server = {{ git = 'https://github.com/wanaku-ai/wanaku', branch = 'main' }} # rev = '2a4271a9a559b5150fa4b71b586cb0bf09a83baf'\n{remainder}"
+            "{before}wanaku-server = {{ git = 'https://github.com/wanaku-ai/wanaku', branch = 'main' }} # rev = '532d4eeff47b00b388c69cabbe2786562b113b93'\n{remainder}"
         );
         assert!(verify_revisions(&unpinned).is_err());
         Ok(())

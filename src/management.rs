@@ -14,7 +14,7 @@ use rhaf_portal_core::lifecycle::{
     Lifecycle, is_lifecycle_label, protects_forward, protects_namespace,
 };
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
-use wanaku_infra::registry::InMemoryRegistry;
+use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_server::management::WanakuManagementService;
 use wanaku_types::agents::AgentEntry;
 use wanaku_types::feature::HttpContext;
@@ -140,7 +140,7 @@ impl ManagementService {
     }
 }
 
-fn raw_lifecycle_conflict(registry: &InMemoryRegistry, ctx: &HttpContext<'_>) -> bool {
+fn raw_lifecycle_conflict(registry: &RuntimeRegistry, ctx: &HttpContext<'_>) -> bool {
     let body = ctx.body.unwrap_or_default();
     if capability_write_conflicts(registry, ctx, body) {
         return true;
@@ -167,7 +167,7 @@ fn raw_lifecycle_conflict(registry: &InMemoryRegistry, ctx: &HttpContext<'_>) ->
     }
 }
 
-fn forward_write_conflicts(registry: &InMemoryRegistry, body: &str) -> bool {
+fn forward_write_conflicts(registry: &RuntimeRegistry, body: &str) -> bool {
     serde_json::from_str::<ForwardEntry>(body).is_ok_and(|forward| {
         forward.labels.keys().any(|key| is_lifecycle_label(key))
             || forward_target_conflicts(registry, &forward.name)
@@ -178,14 +178,14 @@ fn forward_write_conflicts(registry: &InMemoryRegistry, body: &str) -> bool {
     })
 }
 
-fn forward_path_conflicts(registry: &InMemoryRegistry, path: &str) -> bool {
+fn forward_path_conflicts(registry: &RuntimeRegistry, path: &str) -> bool {
     path.strip_prefix("/api/v1/forwards/").is_some_and(|name| {
         !name.is_empty() && !name.contains('/') && forward_target_conflicts(registry, name)
     })
 }
 
 fn namespace_write_conflicts(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     body: &str,
     path_name: Option<&str>,
 ) -> bool {
@@ -200,7 +200,7 @@ fn namespace_write_conflicts(
     })
 }
 
-fn forward_target_conflicts(registry: &InMemoryRegistry, name: &str) -> bool {
+fn forward_target_conflicts(registry: &RuntimeRegistry, name: &str) -> bool {
     protects_forward(registry, name)
         || registry.get_forward(name).is_some_and(|forward| {
             protects_namespace(
@@ -211,7 +211,7 @@ fn forward_target_conflicts(registry: &InMemoryRegistry, name: &str) -> bool {
 }
 
 fn capability_write_conflicts(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     ctx: &HttpContext<'_>,
     body: &str,
 ) -> bool {
@@ -255,7 +255,7 @@ fn capability_item_mutation(method: &str, child: &str) -> bool {
     }
 }
 
-fn handler_snapshot_conflicts(registry: &InMemoryRegistry, body: &str) -> bool {
+fn handler_snapshot_conflicts(registry: &RuntimeRegistry, body: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct HandlerTarget {
         tool: ToolEntry,
@@ -360,13 +360,13 @@ mod tests {
     use http::{HeaderMap, HeaderValue, StatusCode};
     use std::sync::Arc;
     use wanaku_infra::credentials::CredentialBroker;
-    use wanaku_infra::registry::InMemoryRegistry;
+    use wanaku_infra::registry::RuntimeRegistry;
     use wanaku_server::management::WanakuManagementService;
     use wanaku_types::credentials::ResolverRegistry;
     use wanaku_types::feature::HttpContext;
 
     pub(super) fn service() -> ManagementService {
-        let registry = InMemoryRegistry::new();
+        let registry = RuntimeRegistry::new();
         let broker = Arc::new(CredentialBroker::new(ResolverRegistry::new()));
         ManagementService::new(
             WanakuManagementService::new(registry.clone(), Arc::clone(&broker), None, Vec::new()),

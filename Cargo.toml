@@ -46,11 +46,11 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 # All Wanaku crates use the same pinned revision. The admin UI is disabled.
-wanaku-server = { git = "https://github.com/wanaku-ai/wanaku", rev = "2a4271a9a559b5150fa4b71b586cb0bf09a83baf", default-features = false }
-wanaku-infra = { git = "https://github.com/wanaku-ai/wanaku", rev = "2a4271a9a559b5150fa4b71b586cb0bf09a83baf" }
-wanaku-types = { git = "https://github.com/wanaku-ai/wanaku", rev = "2a4271a9a559b5150fa4b71b586cb0bf09a83baf" }
-wanaku-feature-audit = { git = "https://github.com/wanaku-ai/wanaku", rev = "2a4271a9a559b5150fa4b71b586cb0bf09a83baf" }
-wanaku-feature-evaluator = { git = "https://github.com/wanaku-ai/wanaku", rev = "2a4271a9a559b5150fa4b71b586cb0bf09a83baf" }
+wanaku-server = { git = "https://github.com/wanaku-ai/wanaku", rev = "532d4eeff47b00b388c69cabbe2786562b113b93", default-features = false }
+wanaku-infra = { git = "https://github.com/wanaku-ai/wanaku", rev = "532d4eeff47b00b388c69cabbe2786562b113b93" }
+wanaku-types = { git = "https://github.com/wanaku-ai/wanaku", rev = "532d4eeff47b00b388c69cabbe2786562b113b93" }
+wanaku-feature-audit = { git = "https://github.com/wanaku-ai/wanaku", rev = "532d4eeff47b00b388c69cabbe2786562b113b93" }
+wanaku-feature-evaluator = { git = "https://github.com/wanaku-ai/wanaku", rev = "532d4eeff47b00b388c69cabbe2786562b113b93" }
 
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
