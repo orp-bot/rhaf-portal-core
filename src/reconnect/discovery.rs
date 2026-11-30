@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use tracing::{info, warn};
 use wanaku_infra::credentials::{
-    CredentialAuditSink, CredentialBroker, CredentialRedactor, DiscoveryExchange,
-    resolve_discovery_headers,
+    CredentialAuditSink, CredentialBroker, CredentialRedactor, DiscoveryCredentialError,
+    DiscoveryExchange, resolve_discovery_headers,
 };
 use wanaku_infra::mcp_client::{ForwardDiscovery, Listing, McpClientError};
 use wanaku_infra::registry::{DiscoveredForward, ForwardCapabilities, ForwardDiscoveryRequest};
@@ -50,16 +50,20 @@ pub(crate) async fn discover(
     let DiscoveryExchange { headers, redactor } =
         resolve_discovery_headers(broker, request.registry(), forward, audit_sink)
             .await
-            .map_err(|error| {
-                DiscoveryFailure::transient(format!(
-                    "discovery credential brokerage failed: {error}"
-                ))
-            })?;
+            .map_err(credential_failure)?;
     let discovery = transport::discover_forward(&forward.address, headers)
         .await
         .map_err(|error| discovery_failure(forward, &redactor, &error))?;
     prepare_from_discovery(forward, redact_discovery(&redactor, discovery))
         .map_err(DiscoveryFailure::transient)
+}
+
+fn credential_failure(error: DiscoveryCredentialError) -> DiscoveryFailure {
+    let detail = match error {
+        DiscoveryCredentialError::Brokerage(error) => error.kind.reason_code(),
+        _ => error.to_string(),
+    };
+    DiscoveryFailure::transient(format!("discovery credential brokerage failed: {detail}"))
 }
 
 fn discovery_failure(

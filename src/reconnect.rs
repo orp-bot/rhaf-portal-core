@@ -440,7 +440,7 @@ fn is_transport_error(metadata: &Metadata<'_>) -> bool {
         && *metadata.level() == tracing::Level::ERROR
 }
 
-// The status publisher logs missing bindings with retry-aware severity. The
+// The status publisher logs discovery credential failures with retry-aware severity. The
 // underlying credential audit runs independently of tracing.
 fn suppress_discovery_event(metadata: &Metadata<'_>) -> bool {
     if !metadata.is_event() {
@@ -451,12 +451,7 @@ fn suppress_discovery_event(metadata: &Metadata<'_>) -> bool {
         "wanaku_infra::mcp_client" => {
             fields.field("server_name").is_some() && fields.field("version").is_some()
         }
-        "wanaku_infra::credentials::discovery" => {
-            *metadata.level() == tracing::Level::WARN
-                && fields.field("binding_id").is_some()
-                && fields.field("forward_id").is_some()
-                && fields.field("outcome").is_none()
-        }
+        "wanaku_infra::credentials::discovery" => *metadata.level() == tracing::Level::WARN,
         _ => false,
     }
 }
