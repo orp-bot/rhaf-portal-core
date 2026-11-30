@@ -130,13 +130,10 @@ availability.
 ## Raw Wanaku management APIs
 
 Keep the upstream schema separate from the RHAF schema. The raw forward routes
-used by the UI are `/api/v1/forwards` and `/api/v1/forwards/{name}`. Their source is
-the pinned Wanaku
-[`server/src/openapi.rs`](https://raw.githubusercontent.com/wanaku-ai/wanaku/532d4eeff47b00b388c69cabbe2786562b113b93/server/src/openapi.rs).
-Wanaku publishes its consumer snapshot at
-[`ui/admin/openapi.json`](https://raw.githubusercontent.com/wanaku-ai/wanaku/532d4eeff47b00b388c69cabbe2786562b113b93/ui/admin/openapi.json).
-Use that revision when consuming the raw APIs. Update these references when the
-workspace Wanaku pin changes.
+used by the UI are `/api/v1/forwards` and `/api/v1/forwards/{name}`. Use the
+Wanaku revision pinned in [`Cargo.toml`](../Cargo.toml) when consuming the raw
+APIs. At that revision, see `server/src/openapi.rs` for the schema source and
+`ui/admin/openapi.json` for the consumer snapshot.
 
 The upstream specification also describes operations that Core can restrict or
 disable. It does not establish permission to bypass the RHAF lifecycle for

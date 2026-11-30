@@ -119,11 +119,11 @@ mod tests {
         let (before, after) = manifest
             .split_once("wanaku-server = ")
             .context("server dependency missing")?;
-        let (_, remainder) = after
+        let (declaration, remainder) = after
             .split_once('\n')
             .context("server dependency line missing")?;
         let unpinned = format!(
-            "{before}wanaku-server = {{ git = 'https://github.com/wanaku-ai/wanaku', branch = 'main' }} # rev = '532d4eeff47b00b388c69cabbe2786562b113b93'\n{remainder}"
+            "{before}wanaku-server = {{ git = 'https://github.com/wanaku-ai/wanaku', branch = 'main' }} # {declaration}\n{remainder}"
         );
         assert!(verify_revisions(&unpinned).is_err());
         Ok(())

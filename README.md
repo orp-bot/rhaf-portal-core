@@ -44,8 +44,7 @@ cargo openapi --check crates/rhaf-api/openapi.json
 ## Run the embedded runtime
 
 Core uses Wanaku's public `App::build` API and its Praxis/Pingora pipeline.
-Core pins Wanaku to commit
-[`532d4eeff47b00b388c69cabbe2786562b113b93`](https://github.com/wanaku-ai/wanaku/commit/532d4eeff47b00b388c69cabbe2786562b113b93).
+Core pins the Wanaku revision in [`Cargo.toml`](Cargo.toml).
 The dependency disables the upstream admin UI. The MCP and management handlers
 share one registry, credential broker, and audit store. The public Wanaku
 management and reconnect services use guarded forward discovery publication.
