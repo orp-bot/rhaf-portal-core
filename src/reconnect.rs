@@ -296,6 +296,7 @@ fn publish_probe(
     let denied = result.as_ref().is_err_and(|failure| failure.denied);
     validate_refresh(registry, request.target()).ok()?;
     let previous_status = request.target().status_message.clone();
+    // Wanaku checks the request generation before publishing either outcome.
     let published = registry
         .publish_forward_discovery(request, result.map_err(|failure| failure.message))
         .ok()?;
@@ -357,7 +358,6 @@ pub(crate) fn publish_discovery(
     request: ForwardDiscoveryRequest,
     result: Result<DiscoveredForward, String>,
 ) -> Result<PublishedForwardUpdate, ForwardPublicationError> {
-    // Wanaku checks the request generation before publishing either outcome.
     let published = registry.publish_forward_discovery(request, result);
     match &published {
         Ok(update) => log_status(&update.forward, false, false),
