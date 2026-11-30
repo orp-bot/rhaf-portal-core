@@ -59,7 +59,7 @@ fn run(
     )?;
     reconnect::invalidate_stale_auth_failures(&app.registry, &snapshot, bootstrap.as_ref());
     drop(snapshot);
-    persistence.activate()?;
+    persistence.activate(&app.registry)?;
     let runtime_result = runtime::run(args, pipeline, app, management, catalog);
     let audit_result = persistence.retry_failed_audit(std::time::Duration::from_secs(10));
     runtime_result.and(audit_result)?;

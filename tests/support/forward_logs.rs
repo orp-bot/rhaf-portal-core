@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicU16, Ordering},
@@ -16,6 +17,19 @@ use super::{ExitPolicy, Harness, Running};
 const FORWARD: &str = "/api/v1/forwards/log-probe";
 const LOG: &str = "forward-discovery.log";
 const MARKER: &str = "synthetic-forward-credential";
+const BROKERAGE_CONFIG: &str = r"
+forwards:
+  - name: log-probe
+    address: https://example.test/mcp
+    credentialBindings: {discovery: discovery}
+bindings:
+  - id: discovery
+    forwardId: log-probe
+    origin: https://example.test
+    mechanism: {type: bearer}
+    secretRefs: ['env:RHAF_RECONNECT_TEST_MISSING_SECRET']
+    allowedPurposes: [discovery]
+";
 
 impl Harness {
     pub async fn verify_forward_url_redaction(&self) -> Result<()> {
@@ -33,6 +47,35 @@ impl Harness {
                 .await
         })
         .await
+    }
+
+    pub async fn verify_brokerage_retry_logs(&self) -> Result<()> {
+        std::fs::write(self.config(), BROKERAGE_CONFIG)?;
+        let mut command = self.core_command(&self.config(), &self.data_dir());
+        command
+            .env_remove("RHAF_RECONNECT_TEST_MISSING_SECRET")
+            .env("WANAKU_FORWARD_HEALTHCHECK_INTERVAL", "1")
+            .env("RUST_LOG", "info,wanaku_server=debug");
+        let core = self
+            .start(
+                command,
+                LOG,
+                &self.management_url("/api/v1/tools"),
+                ExitPolicy::Core,
+            )
+            .await?;
+        let log = self.evidence.join(LOG);
+        tokio::time::timeout(Duration::from_secs(6), wait_for_brokerage_retry(&log)).await??;
+        core.stop().await?;
+        let output = std::fs::read_to_string(log)?;
+        let warnings = output
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("secret_not_found"));
+        assert_eq!(warnings.count(), 1);
+        assert!(!output.contains("skipping discovery"));
+        let audit = std::fs::read_to_string(self.data_dir().join("audit-events.json"))?;
+        assert!(audit.matches("secret_not_found").count() >= 2);
+        Ok(())
     }
 
     async fn exercise_forward_retries(
@@ -132,6 +175,19 @@ impl Harness {
         );
         assert_eq!(reply.body["data"]["available"], available);
         Ok(())
+    }
+}
+
+async fn wait_for_brokerage_retry(log: &Path) -> std::io::Result<()> {
+    loop {
+        let output = std::fs::read_to_string(log)?;
+        if output
+            .lines()
+            .any(|line| line.contains("DEBUG") && line.contains("secret_not_found"))
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

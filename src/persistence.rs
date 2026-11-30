@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use wanaku_feature_audit::persistence::FileAuditPersistence;
 use wanaku_infra::persistence::FilePersistence;
+use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_types::audit::{AuditEvent, AuditPersistence};
 use wanaku_types::persistence::{PersistenceBackend, PersistenceError, RegistrySnapshot};
 
@@ -26,7 +27,11 @@ impl BootstrapPersistence {
         })
     }
 
-    pub fn activate(&self) -> Result<()> {
+    pub fn activate(&self, registry: &RuntimeRegistry) -> Result<()> {
+        // Drain queued bootstrap writes while the worker still targets staging.
+        registry
+            .flush_persistence(Duration::from_secs(10))
+            .context("cannot flush bootstrap registry")?;
         let mut active = self
             .active
             .lock()
@@ -118,8 +123,11 @@ impl AuditPersistence for BootstrapPersistence {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::BootstrapPersistence;
     use anyhow::Result;
+    use wanaku_infra::registry::RuntimeRegistry;
     use wanaku_types::persistence::{PersistenceBackend, RegistrySnapshot};
 
     #[test]
@@ -145,13 +153,26 @@ mod tests {
     #[test]
     fn successful_bootstrap_publishes_and_then_saves_to_data_directory() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let persistence = BootstrapPersistence::new(directory.path())?;
-        PersistenceBackend::save(&persistence, &RegistrySnapshot::default())?;
+        let persistence = Arc::new(BootstrapPersistence::new(directory.path())?);
+        let registry = RuntimeRegistry::with_persistence(persistence.clone());
+        registry
+            .try_register_forward(serde_json::from_value(serde_json::json!({
+                "name": "probe", "address": "http://example.test", "available": false,
+                "statusMessage": "previous denial"
+            }))?)
+            .map_err(anyhow::Error::msg)?;
         assert!(!directory.path().join("registry.json").exists());
-        persistence.activate()?;
-        assert!(directory.path().join("registry.json").is_file());
+        assert!(registry.update_forward_if(
+            "probe",
+            |_| true,
+            |forward| forward.status_message = None
+        ));
+        persistence.activate(&registry)?;
+        let published = PersistenceBackend::load(persistence.as_ref())?;
+        assert_eq!(published.forwards[0].name, "probe");
+        assert!(published.forwards[0].status_message.is_none());
         std::fs::remove_file(directory.path().join("registry.json"))?;
-        PersistenceBackend::save(&persistence, &RegistrySnapshot::default())?;
+        PersistenceBackend::save(persistence.as_ref(), &RegistrySnapshot::default())?;
         assert!(directory.path().join("registry.json").is_file());
         Ok(())
     }
@@ -162,6 +183,7 @@ mod audit_flush_tests {
     use std::time::Duration;
 
     use anyhow::Result;
+    use wanaku_infra::registry::RuntimeRegistry;
     use wanaku_types::audit::{AuditCategory, AuditDecision, AuditEvent, AuditPersistence};
 
     use super::BootstrapPersistence;
@@ -169,7 +191,7 @@ mod audit_flush_tests {
     fn failed_snapshot() -> Result<(tempfile::TempDir, BootstrapPersistence, AuditEvent)> {
         let directory = tempfile::tempdir()?;
         let persistence = BootstrapPersistence::new(directory.path())?;
-        persistence.activate()?;
+        persistence.activate(&RuntimeRegistry::new())?;
         AuditPersistence::save(&persistence, &[]).map_err(anyhow::Error::msg)?;
         std::fs::create_dir(directory.path().join("audit-events.json.tmp"))?;
         let event = AuditEvent::new(
