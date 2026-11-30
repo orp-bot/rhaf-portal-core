@@ -23,6 +23,11 @@ async fn forward_url_credentials_stay_out_of_discovery_logs() -> Result<()> {
 }
 
 #[tokio::test]
+async fn reconnect_downgrades_repeated_failures_and_pauses_on_auth() -> Result<()> {
+    Harness::management_only()?.verify_forward_retries().await
+}
+
+#[tokio::test]
 async fn product_catalog_without_external_services() -> Result<()> {
     Harness::management_only()?.verify_product_catalog().await
 }

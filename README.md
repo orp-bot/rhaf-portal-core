@@ -158,6 +158,15 @@ HTTP forwards remain available.
 Keep credentials out of forward URLs, including query parameters. The pinned
 Wanaku version can write these URLs to logs.
 
+Core checks unavailable forwards every 30 seconds by default. Set
+`WANAKU_FORWARD_HEALTHCHECK_INTERVAL` to change the interval in seconds, or set
+it to `0` to disable background checks. After an HTTP 401 authentication or
+HTTP 403 insufficient-scope failure, Core pauses retries until the forward
+definition or one of its referenced credential bindings changes. For other
+failures, Core doubles the delay after each failed retry, up to 32 times the
+check interval. Core logs consecutive identical discovery failures at DEBUG
+after the first warning.
+
 To combine concrete namespaces, add a virtual namespace to the bootstrap file:
 
 ```yaml

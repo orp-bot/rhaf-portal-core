@@ -14,7 +14,7 @@ use wanaku_server::app::{AppPersistence, AppResources};
 use wanaku_types::audit::AuditPersistence;
 use wanaku_types::credentials::{CredentialBinding, NormalizedOrigin, ResolverRegistry};
 use wanaku_types::governance::{GovernanceConfig, GovernanceConfigError};
-use wanaku_types::persistence::PersistenceBackend;
+use wanaku_types::persistence::{PersistenceBackend, RegistrySnapshot};
 use wanaku_types::registry::ForwardEntry;
 
 const DIAGNOSTIC_SECTIONS: [&str; 13] = [
@@ -231,16 +231,13 @@ fn validate_forward(forward: &ForwardEntry) -> Result<()> {
 
 pub fn validate_lifecycle_bootstrap(
     config: Option<&serde_yaml::Value>,
-    persistence: &dyn PersistenceBackend,
+    retained: &RegistrySnapshot,
 ) -> Result<()> {
     use rhaf_portal_core::lifecycle::{is_lifecycle_label, reservation_base};
 
     let Some(config) = config else {
         return Ok(());
     };
-    let retained = persistence
-        .load()
-        .map_err(|_| anyhow::anyhow!("cannot load persisted lifecycle metadata"))?;
     let claimed: Vec<_> = retained
         .namespaces
         .iter()
@@ -341,16 +338,17 @@ mod lifecycle_bootstrap_tests {
             .reserve("managed", "owned")
             .await?;
         registry.flush_persistence(Duration::from_secs(5))?;
+        let retained = wanaku_types::persistence::PersistenceBackend::load(persistence.as_ref())?;
         for yaml in [
             "forwards: [{name: managed, address: 'http://127.0.0.1'}]",
             "forwards: [{name: other, address: 'http://127.0.0.1', namespace: owned-all}]",
             "namespaces: [{name: owned-progressive}]",
         ] {
             let config = serde_yaml::from_str(yaml)?;
-            assert!(validate_lifecycle_bootstrap(Some(&config), persistence.as_ref()).is_err());
+            assert!(validate_lifecycle_bootstrap(Some(&config), &retained).is_err());
         }
         let config = serde_yaml::from_str("namespaces: [{name: unmanaged}]")?;
-        validate_lifecycle_bootstrap(Some(&config), persistence.as_ref())?;
+        validate_lifecycle_bootstrap(Some(&config), &retained)?;
         Ok(())
     }
 }
@@ -396,10 +394,14 @@ pub fn lock_data_directory(directory: &Path) -> Result<File> {
 
 pub fn resources(
     directory: &Path,
-) -> Result<(AppResources, Arc<crate::persistence::BootstrapPersistence>)> {
+) -> Result<(
+    AppResources,
+    Arc<crate::persistence::BootstrapPersistence>,
+    RegistrySnapshot,
+)> {
     validate_directory(directory)?;
     let registry = Arc::new(FilePersistence::new(directory.join("registry.json")));
-    registry
+    let snapshot = registry
         .load()
         .map_err(|_| anyhow::anyhow!("cannot load persisted registry"))?;
     let audit = Arc::new(FileAuditPersistence::new(
@@ -421,6 +423,7 @@ pub fn resources(
             broker: Arc::new(CredentialBroker::new(resolvers)),
         },
         persistence,
+        snapshot,
     ))
 }
 

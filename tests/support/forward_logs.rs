@@ -1,6 +1,6 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU16, Ordering},
 };
 use std::time::Duration;
 
@@ -19,38 +19,64 @@ const MARKER: &str = "synthetic-forward-credential";
 
 impl Harness {
     pub async fn verify_forward_url_redaction(&self) -> Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let target = format!("/mcp/probe?token={MARKER}&tag=a%2Fb");
-        let address = format!("http://{}{target}", listener.local_addr()?);
-        let (requests, mut targets) = mpsc::unbounded_channel();
-        let failure = Arc::new(AtomicBool::new(false));
-        let mode = Arc::clone(&failure);
-        let fixture = tokio::spawn(async move { serve(listener, requests, &mode).await });
+        run_fixture(200, &target, async |address, status, targets| {
+            self.exercise_forward_url_redaction(address, &target, status, targets)
+                .await
+        })
+        .await
+    }
 
-        let result = self
-            .exercise_forward_url_redaction(&address, &target, &failure, &mut targets)
-            .await;
-        fixture.abort();
-        if let Ok(result) = fixture.await {
-            result?;
+    pub async fn verify_forward_retries(&self) -> Result<()> {
+        run_fixture(502, "/mcp", async |address, status, targets| {
+            self.exercise_forward_retries(address, status, targets)
+                .await
+        })
+        .await
+    }
+
+    async fn exercise_forward_retries(
+        &self,
+        address: &str,
+        status: &AtomicU16,
+        targets: &mut mpsc::UnboundedReceiver<String>,
+    ) -> Result<()> {
+        let core = self.start_log_probe(address, "1").await?;
+        for next_status in [502, 401, 401] {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(10), targets.recv())
+                    .await?
+                    .as_deref(),
+                Some("/mcp")
+            );
+            status.store(next_status, Ordering::Relaxed);
         }
-        result
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5500), targets.recv())
+                .await
+                .is_err(),
+            "authentication failure triggered another request"
+        );
+        core.stop().await?;
+        let output = std::fs::read_to_string(self.evidence.join(LOG))?;
+        verify_retry_log_levels(&output);
+        Ok(())
     }
 
     async fn exercise_forward_url_redaction(
         &self,
         address: &str,
         target: &str,
-        failure: &AtomicBool,
+        status: &AtomicU16,
         targets: &mut mpsc::UnboundedReceiver<String>,
     ) -> Result<()> {
-        let core = self.start_log_probe(address).await?;
+        let core = self.start_log_probe(address, "0").await?;
         self.verify_forward_available(true).await?;
         verify_targets(targets, target, "startup discovery")?;
 
         let refresh = self.management_url(&format!("{FORWARD}/refreshes"));
         for (available, phase) in [(true, "successful refresh"), (false, "failed refresh")] {
-            failure.store(!available, Ordering::Relaxed);
+            status.store(if available { 200 } else { 502 }, Ordering::Relaxed);
             let reply = self.http.request(Method::POST, &refresh, None).await?;
             ensure!(reply.status == 200, "forward refresh failed to publish");
             self.verify_forward_available(available).await?;
@@ -73,12 +99,13 @@ impl Harness {
         Ok(())
     }
 
-    async fn start_log_probe(&self, address: &str) -> Result<Running> {
+    async fn start_log_probe(&self, address: &str, interval: &str) -> Result<Running> {
         std::fs::write(
             self.config(),
             format!("forwards:\n  - name: log-probe\n    address: {address}\n"),
         )?;
         let mut command = self.core_command(&self.config(), &self.data_dir());
+        command.env("WANAKU_FORWARD_HEALTHCHECK_INTERVAL", interval);
         command.env(
             "RUST_LOG",
             "info,wanaku_infra::mcp_client=debug,wanaku_server=debug",
@@ -107,6 +134,44 @@ impl Harness {
     }
 }
 
+async fn run_fixture(
+    initial_status: u16,
+    target: &str,
+    test: impl AsyncFnOnce(&str, &AtomicU16, &mut mpsc::UnboundedReceiver<String>) -> Result<()>,
+) -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}{target}", listener.local_addr()?);
+    let (requests, mut targets) = mpsc::unbounded_channel();
+    let status = Arc::new(AtomicU16::new(initial_status));
+    let mode = Arc::clone(&status);
+    let fixture = tokio::spawn(async move { serve(listener, requests, &mode).await });
+    let result = test(&address, &status, &mut targets).await;
+    fixture.abort();
+    if let Ok(result) = fixture.await {
+        result?;
+    }
+    result
+}
+
+fn verify_retry_log_levels(output: &str) {
+    for (level, message) in [
+        ("WARN", "MCP handshake failed"),
+        ("DEBUG", "MCP handshake failed"),
+        ("WARN", "requires authentication (HTTP 401)"),
+    ] {
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.contains(level)
+                    && line.contains("published forward with status message")
+                    && line.contains(message))
+                .count(),
+            1,
+            "expected one {level} status for {message}"
+        );
+    }
+}
+
 fn verify_targets(
     targets: &mut mpsc::UnboundedReceiver<String>,
     expected: &str,
@@ -124,13 +189,13 @@ fn verify_targets(
 async fn serve(
     listener: TcpListener,
     requests: mpsc::UnboundedSender<String>,
-    failure: &AtomicBool,
+    status: &AtomicU16,
 ) -> Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         tokio::time::timeout(
             Duration::from_secs(5),
-            respond(stream, &requests, failure.load(Ordering::Relaxed)),
+            respond(stream, &requests, status.load(Ordering::Relaxed)),
         )
         .await??;
     }
@@ -141,7 +206,7 @@ async fn serve(
 async fn respond(
     stream: TcpStream,
     requests: &mpsc::UnboundedSender<String>,
-    failure: bool,
+    status: u16,
 ) -> Result<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -155,9 +220,9 @@ async fn respond(
     let mut body = vec![0; length];
     reader.read_exact(&mut body).await?;
     let rpc = serde_json::from_slice::<Value>(&body)?;
-    let (status, body) = fixture_reply(&rpc, failure)?;
+    let (status, headers, body) = fixture_reply(&rpc, status)?;
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     reader.get_mut().write_all(response.as_bytes()).await?;
@@ -185,9 +250,17 @@ async fn content_length(reader: &mut BufReader<TcpStream>, line: &mut String) ->
     length.context("request content length missing")
 }
 
-fn fixture_reply(rpc: &Value, failure: bool) -> Result<(&'static str, String)> {
-    if failure {
-        return Ok(("502 Bad Gateway", json!({"error": MARKER}).to_string()));
+fn fixture_reply(rpc: &Value, status: u16) -> Result<(&'static str, &'static str, String)> {
+    match status {
+        401 => {
+            return Ok((
+                "401 Unauthorized",
+                "WWW-Authenticate: Bearer realm=\"fixture\"\r\n",
+                String::new(),
+            ));
+        }
+        502 => return Ok(("502 Bad Gateway", "", json!({"error": MARKER}).to_string())),
+        _ => {}
     }
     let result = match rpc["method"].as_str() {
         Some("initialize") => json!({
@@ -199,11 +272,12 @@ fn fixture_reply(rpc: &Value, failure: bool) -> Result<(&'static str, String)> {
         Some("resources/list") => json!({"resources": []}),
         Some("resources/templates/list") => json!({"resourceTemplates": []}),
         Some("prompts/list") => json!({"prompts": []}),
-        Some("notifications/initialized") => return Ok(("202 Accepted", String::new())),
+        Some("notifications/initialized") => return Ok(("202 Accepted", "", String::new())),
         method => anyhow::bail!("unexpected fixture request: {method:?}"),
     };
     Ok((
         "200 OK",
+        "",
         json!({"jsonrpc": "2.0", "id": rpc["id"], "result": result}).to_string(),
     ))
 }
