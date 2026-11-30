@@ -48,8 +48,8 @@ fn run(
     let governance = startup::governance(bootstrap.as_ref())?;
     let _data_lock = startup::lock_data_directory(&args.data_dir)?;
     let management = startup::bind_management(args.management_listen)?;
-    let (resources, persistence) = startup::resources(&args.data_dir)?;
-    startup::validate_lifecycle_bootstrap(bootstrap.as_ref(), persistence.as_ref())?;
+    let (resources, persistence, snapshot) = startup::resources(&args.data_dir)?;
+    startup::validate_lifecycle_bootstrap(bootstrap.as_ref(), &snapshot)?;
     let app = wanaku_server::app::App::build(
         &wanaku_server::app::AppSettings {
             pipeline,
@@ -60,6 +60,13 @@ fn run(
         resources,
     )
     .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
+    if wanaku_types::config::ENV
+        .forward_healthcheck_interval
+        .is_some()
+    {
+        reconnect::invalidate_stale_auth_failures(&app.registry, &snapshot, bootstrap.as_ref());
+    }
+    drop(snapshot);
     persistence.activate()?;
     let runtime_result = runtime::run(args, pipeline, app, management, catalog);
     let audit_result = persistence.retry_failed_audit(std::time::Duration::from_secs(10));
