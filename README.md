@@ -164,8 +164,9 @@ it to `0` to disable background checks. After an HTTP 401 authentication or
 HTTP 403 insufficient-scope failure, Core pauses retries until the forward
 definition or one of its referenced credential bindings changes. For other
 failures, Core doubles the delay after each failed retry, up to 32 times the
-check interval. Core logs consecutive identical discovery failures at DEBUG
-after the first warning.
+check interval. The delay grows even if the failure message changes. Core logs
+consecutive identical retry failures at DEBUG, including their transport
+diagnostics.
 
 To combine concrete namespaces, add a virtual namespace to the bootstrap file:
 

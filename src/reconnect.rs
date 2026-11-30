@@ -1,5 +1,8 @@
+mod discovery;
+
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pingora_core::server::ShutdownWatch;
@@ -9,20 +12,25 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Dispatch, Event, Metadata, Subscriber};
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 use wanaku_infra::mcp_client::McpClientError;
-use wanaku_infra::registry::{ForwardDiscoveryRequest, RuntimeRegistry};
-use wanaku_server::management::{apply_forward_update, prepare_forward_update};
+use wanaku_infra::registry::{DiscoveredForward, ForwardDiscoveryRequest, RuntimeRegistry};
 use wanaku_types::credentials::{CredentialBinding, CredentialPurpose};
 use wanaku_types::persistence::RegistrySnapshot;
 use wanaku_types::registry::{BindingRegistry, ForwardEntry, ForwardRegistry};
 
+use self::discovery::{DiscoveryFailure, REDACTED_AUTH_PREFIX, discover};
 use rhaf_portal_core::lifecycle::{Lifecycle, validate_refresh};
 
 const PUBLICATION_TARGET: &str = "wanaku_server::management::handlers";
 const MAX_RETRY_MULTIPLIER: u32 = 32;
 const DISCOVERY_URL: &str = "[redacted]";
-const CREDENTIAL_REDACTION: &str = "<redacted>";
+const TRANSPORT_TARGET: &str = "rmcp::transport::worker";
 
 type BindingSnapshot = HashMap<String, Option<CredentialBinding>>;
+type ProbeResult = (
+    ForwardDiscoveryRequest,
+    Result<DiscoveredForward, DiscoveryFailure>,
+    bool,
+);
 
 pub struct Reconnect {
     pub lifecycle: Lifecycle,
@@ -84,57 +92,12 @@ fn auth_failure(forward: &ForwardEntry) -> bool {
         url: DISCOVERY_URL.to_owned(),
     }
     .to_string();
-    if forward.binding_for(CredentialPurpose::Discovery).is_none() {
-        return message == scope
-            || message == required
-            || message.strip_prefix(&required)
-                == Some(". Add a credential binding for discovery to this forward in wanaku.yaml");
-    }
-    (matches_diagnostic(message, &scope) || matches_diagnostic(message, &required))
-        && !ambiguous_diagnostic(message)
-}
-
-fn ambiguous_diagnostic(message: &str) -> bool {
-    message.contains(CREDENTIAL_REDACTION)
-        && [
-            McpClientError::Connection {
-                url: DISCOVERY_URL.to_owned(),
-                message: "MCP handshake failed".to_owned(),
-            },
-            McpClientError::Timeout {
-                url: DISCOVERY_URL.to_owned(),
-            },
-        ]
-        .iter()
-        .any(|error| matches_diagnostic(message, &error.to_string()))
-}
-
-fn matches_diagnostic(message: &str, expected: &str) -> bool {
-    let Some((prefix, rest)) = message.split_once(CREDENTIAL_REDACTION) else {
-        return message == expected;
-    };
-    // A resolved credential can coincide with part of the diagnostic. Require
-    // a visible portion of it, and match everything except the redacted spans.
-    if prefix.is_empty() && rest.is_empty() {
-        return false;
-    }
-    let Some(mut remaining) = expected.strip_prefix(prefix) else {
-        return false;
-    };
-    let mut literals = rest.split(CREDENTIAL_REDACTION).peekable();
-    while let Some(literal) = literals.next() {
-        let Some(gap) = remaining.get(1..) else {
-            return false;
-        };
-        if literals.peek().is_none() {
-            return gap.ends_with(literal);
-        }
-        let Some((_, tail)) = gap.split_once(literal) else {
-            return false;
-        };
-        remaining = tail;
-    }
-    false
+    message.starts_with(REDACTED_AUTH_PREFIX)
+        || message == scope
+        || message == required
+        || (forward.binding_for(CredentialPurpose::Discovery).is_none()
+            && message.strip_prefix(&required)
+                == Some(". Add a credential binding for discovery to this forward in wanaku.yaml"))
 }
 
 pub fn invalidate_stale_auth_failures(
@@ -222,27 +185,24 @@ impl Reconnect {
             .commit(|registry| begin_refresh(registry, name))
             .await?;
         let target = request.target();
-        let same_configuration = previous
+        let unchanged = previous
             .as_ref()
-            .is_none_or(|retry| retry.matches(target, &bindings));
-        let unchanged = previous.as_ref().filter(|retry| {
-            same_configuration && retry.forward.status_message == target.status_message
-        });
-        if let Some(retry) = unchanged
-            && !retry.ready(Instant::now(), self.interval)
-        {
-            return previous;
-        }
+            .filter(|retry| retry.matches(target, &bindings));
+        let same_configuration = previous.is_none() || unchanged.is_some();
         // Adopt an auth failure that startup or management already logged.
         if same_configuration && auth_failure(target) {
             return Some(Retry::paused(target.clone(), bindings));
         }
+        if unchanged.is_some_and(|retry| !retry.ready(Instant::now(), self.interval)) {
+            return previous;
+        }
 
-        let Some(forward) = Box::pin(self.probe(request, same_configuration)).await else {
+        let Some((forward, denied)) = Box::pin(self.probe(request, same_configuration)).await
+        else {
             return previous;
         };
         (!forward.available).then(|| Retry {
-            schedule: next_schedule(&forward, unchanged),
+            schedule: next_schedule(denied, unchanged),
             forward,
             bindings,
         })
@@ -252,26 +212,70 @@ impl Reconnect {
         &self,
         request: ForwardDiscoveryRequest,
         same_configuration: bool,
-    ) -> Option<ForwardEntry> {
-        let target = Box::new(request.target().clone());
-        let prepared =
-            prepare_forward_update(&self.broker, Some(self.audit_sink.as_ref()), request).await;
+    ) -> Option<(ForwardEntry, bool)> {
+        let result = Box::pin(self.discover_on_worker(request)).await?;
         let _commit = self.lifecycle.commit_guard().await;
-        let registry = self.lifecycle.registry();
-        validate_refresh(registry, &target).ok()?;
-        let filter = Dispatch::new(PublicationLogs(Dispatch::default()));
-        let published =
-            tracing::dispatcher::with_default(&filter, || apply_forward_update(registry, prepared))
-                .ok()?;
-        let repeated =
-            same_configuration && target.status_message == published.forward.status_message;
-        log_status(&published.forward, repeated);
-        Some(published.forward)
+        publish_probe(self.lifecycle.registry(), result, same_configuration)
+    }
+
+    async fn discover_on_worker(&self, request: ForwardDiscoveryRequest) -> Option<ProbeResult> {
+        let broker = Arc::clone(&self.broker);
+        let audit = Arc::clone(&self.audit_sink);
+        let subscriber = Dispatch::default();
+        // The rmcp worker is a spawned task. A thread-scoped dispatcher on a
+        // current-thread runtime also covers its polls, without affecting
+        // concurrent tool calls or management discovery.
+        tokio::task::spawn_blocking(move || {
+            discover_with_transport_logs(&broker, audit.as_ref(), request, subscriber)
+        })
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "forward discovery task failed"))
+        .ok()
     }
 }
 
-fn next_schedule(forward: &ForwardEntry, previous: Option<&Retry>) -> Schedule {
-    if auth_failure(forward) {
+fn publish_probe(
+    registry: &RuntimeRegistry,
+    (request, result, transport_failed): ProbeResult,
+    same_configuration: bool,
+) -> Option<(ForwardEntry, bool)> {
+    let denied = result.as_ref().is_err_and(|failure| failure.denied);
+    validate_refresh(registry, request.target()).ok()?;
+    let previous_status = request.target().status_message.clone();
+    let published = registry
+        .publish_forward_discovery(request, result.map_err(|failure| failure.message))
+        .ok()?;
+    let repeated = same_configuration && previous_status == published.forward.status_message;
+    log_status(&published.forward, repeated, transport_failed && !denied);
+    Some((published.forward, denied))
+}
+
+fn discover_with_transport_logs(
+    broker: &CredentialBroker,
+    audit: &dyn CredentialAuditSink,
+    request: ForwardDiscoveryRequest,
+    subscriber: Dispatch,
+) -> ProbeResult {
+    let failed = Arc::new(AtomicBool::new(false));
+    let dispatch = Dispatch::new(TransportLogs {
+        parent: subscriber,
+        failed: Arc::clone(&failed),
+    });
+    let result = tracing::dispatcher::with_default(&dispatch, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| DiscoveryFailure {
+                message: "cannot create forward discovery runtime".to_owned(),
+                denied: false,
+            })?;
+        runtime.block_on(discover(broker, audit, &request))
+    });
+    (request, result, failed.load(Ordering::Relaxed))
+}
+
+fn next_schedule(denied: bool, previous: Option<&Retry>) -> Schedule {
+    if denied {
         return Schedule::Paused;
     }
     let multiplier = match previous.map(|retry| &retry.schedule) {
@@ -284,7 +288,7 @@ fn next_schedule(forward: &ForwardEntry, previous: Option<&Retry>) -> Schedule {
     }
 }
 
-fn log_status(forward: &ForwardEntry, repeated: bool) {
+fn log_status(forward: &ForwardEntry, repeated: bool, transport_failed: bool) {
     let Some(message) = &forward.status_message else {
         return;
     };
@@ -294,53 +298,80 @@ fn log_status(forward: &ForwardEntry, repeated: bool) {
     } else {
         tracing::warn!(target: PUBLICATION_TARGET, forward = %name, %message, "published forward with status message");
     }
+    if transport_failed && !forward.available {
+        log_transport(name, message, repeated);
+    }
 }
 
-// Apply emits its status WARN before returning the published update. Defer
-// that event to the caller, while forwarding other events (e.g. persistence
-// warnings) to the active subscriber. This scope only wraps synchronous apply.
-struct PublicationLogs(Dispatch);
+fn log_transport(name: &str, message: &str, repeated: bool) {
+    if repeated {
+        tracing::debug!(target: TRANSPORT_TARGET, forward = %name, %message, "forward discovery transport failed");
+    } else {
+        tracing::warn!(target: TRANSPORT_TARGET, forward = %name, %message, "forward discovery transport failed");
+    }
+}
 
-impl Subscriber for PublicationLogs {
+struct TransportLogs {
+    parent: Dispatch,
+    failed: Arc<AtomicBool>,
+}
+
+fn is_transport_error(metadata: &Metadata<'_>) -> bool {
+    metadata.is_event()
+        && metadata.target() == TRANSPORT_TARGET
+        && *metadata.level() == tracing::Level::ERROR
+}
+
+impl Subscriber for TransportLogs {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target() != PUBLICATION_TARGET && self.0.enabled(metadata)
+        is_transport_error(metadata) || self.parent.enabled(metadata)
     }
 
     fn register_callsite(
         &self,
         metadata: &'static Metadata<'static>,
     ) -> tracing::subscriber::Interest {
-        if metadata.target() == PUBLICATION_TARGET {
-            tracing::subscriber::Interest::never()
+        if is_transport_error(metadata) {
+            tracing::subscriber::Interest::always()
         } else {
-            self.0.register_callsite(metadata)
+            self.parent.register_callsite(metadata)
         }
     }
 
     fn event(&self, event: &Event<'_>) {
-        if event.metadata().target() != PUBLICATION_TARGET {
-            self.0.event(event);
+        if is_transport_error(event.metadata()) {
+            self.failed.store(true, Ordering::Relaxed);
+        } else {
+            self.parent.event(event);
         }
     }
 
     fn new_span(&self, attrs: &Attributes<'_>) -> Id {
-        self.0.new_span(attrs)
+        self.parent.new_span(attrs)
     }
 
     fn record(&self, span: &Id, values: &Record<'_>) {
-        self.0.record(span, values);
+        self.parent.record(span, values);
     }
 
     fn record_follows_from(&self, span: &Id, follows: &Id) {
-        self.0.record_follows_from(span, follows);
+        self.parent.record_follows_from(span, follows);
     }
 
     fn enter(&self, span: &Id) {
-        self.0.enter(span);
+        self.parent.enter(span);
     }
 
     fn exit(&self, span: &Id) {
-        self.0.exit(span);
+        self.parent.exit(span);
+    }
+
+    fn clone_span(&self, span: &Id) -> Id {
+        self.parent.clone_span(span)
+    }
+
+    fn try_close(&self, span: Id) -> bool {
+        self.parent.try_close(span)
     }
 }
 
@@ -462,7 +493,7 @@ mod tests {
         );
         let paused = Retry {
             bindings: referenced_bindings(&registry, &entry),
-            schedule: next_schedule(&entry, None),
+            schedule: next_schedule(true, None),
             forward: entry.clone(),
         };
         assert!(!paused.ready(Instant::now(), Duration::from_secs(1)));
@@ -507,7 +538,7 @@ mod tests {
         let entry = forward("failed to connect: unexpected HTTP 401 in upstream error detail");
         let interval = Duration::from_secs(30);
         let mut retry = Retry {
-            schedule: next_schedule(&entry, None),
+            schedule: next_schedule(false, None),
             forward: entry,
             bindings: HashMap::new(),
         };
@@ -520,8 +551,51 @@ mod tests {
             let deadline = finished + interval * multiplier;
             assert!(!retry.ready(deadline - Duration::from_millis(1), interval));
             assert!(retry.ready(deadline, interval));
-            retry.schedule = next_schedule(&retry.forward, Some(&retry));
+            retry.schedule = next_schedule(false, Some(&retry));
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn alternating_transient_status_keeps_exponential_backoff() -> Result<()> {
+        let registry = RuntimeRegistry::new();
+        let mut entry = forward("first");
+        let name = entry.name.clone();
+        entry.credential_bindings.insert(
+            wanaku_types::credentials::CredentialPurpose::Discovery,
+            "missing".to_owned(),
+        );
+        registry.register_forward(entry);
+        let reconnect = reconnect(&registry);
+        let mut retry = None;
+        for (message, expected) in [("first", 2), ("second", 4), ("first", 8)] {
+            registry.update_forward_if(
+                &name,
+                |_| true,
+                |entry| {
+                    entry.status_message = Some(message.to_owned());
+                },
+            );
+            let mut current = reconnect
+                .refresh(&name, retry)
+                .await
+                .context("retry missing")?;
+            assert_eq!(make_retry_due(&mut current, reconnect.interval)?, expected);
+            retry = Some(current);
+        }
+        Ok(())
+    }
+
+    fn make_retry_due(retry: &mut Retry, interval: Duration) -> Result<u32> {
+        match &mut retry.schedule {
+            Schedule::Backoff {
+                finished,
+                multiplier,
+            } => {
+                *finished -= interval * *multiplier;
+                Ok(*multiplier)
+            }
+            Schedule::Paused => anyhow::bail!("transient failure paused discovery"),
+        }
     }
 }
