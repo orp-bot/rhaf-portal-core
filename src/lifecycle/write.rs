@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use rhaf_api::models::{Forward, ForwardRequest};
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
-use wanaku_infra::registry::{ForwardDiscoveryRequest, ForwardPublicationError, InMemoryRegistry};
+use wanaku_infra::registry::{ForwardDiscoveryRequest, ForwardPublicationError, RuntimeRegistry};
 use wanaku_server::management::{
     PreparedForwardUpdate, apply_forward_update, prepare_forward_update,
 };
@@ -85,7 +85,7 @@ async fn prepare(
 }
 
 fn publish(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     registration: &Registration,
     target: &ForwardEntry,
     prepared: PreparedForwardUpdate,
@@ -133,7 +133,7 @@ fn discovery_target(request: ForwardRequest) -> (String, ForwardEntry) {
 }
 
 fn begin_replacement(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     base: &str,
     candidate: ForwardEntry,
 ) -> Result<(Registration, ForwardDiscoveryRequest), WriteError> {
@@ -147,7 +147,7 @@ fn begin_replacement(
 }
 
 fn begin_discovery(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     registration: &Registration,
     mut candidate: ForwardEntry,
     replace: bool,
@@ -198,7 +198,7 @@ fn valid_address(address: &str) -> bool {
         && NormalizedOrigin::from_address(address).is_ok()
 }
 
-async fn wait_for_persistence(registry: InMemoryRegistry) -> Result<(), WriteError> {
+async fn wait_for_persistence(registry: RuntimeRegistry) -> Result<(), WriteError> {
     match tokio::task::spawn_blocking(move || registry.flush_persistence(PERSISTENCE_TIMEOUT)).await
     {
         Ok(Ok(())) => Ok(()),

@@ -328,7 +328,7 @@ mod lifecycle_bootstrap_tests {
 
     use rhaf_portal_core::lifecycle::Lifecycle;
     use wanaku_infra::persistence::FilePersistence;
-    use wanaku_infra::registry::InMemoryRegistry;
+    use wanaku_infra::registry::RuntimeRegistry;
 
     use super::validate_lifecycle_bootstrap;
 
@@ -336,7 +336,7 @@ mod lifecycle_bootstrap_tests {
     async fn bootstrap_preserves_namespace_only_reservations() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let persistence = Arc::new(FilePersistence::new(directory.path().join("registry.json")));
-        let registry = InMemoryRegistry::with_persistence(persistence.clone());
+        let registry = RuntimeRegistry::with_persistence(persistence.clone());
         Lifecycle::new(registry.clone())
             .reserve("managed", "owned")
             .await?;

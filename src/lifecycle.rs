@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rhaf_api::models::{CredentialBindings, Forward, LifecycleState};
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
-use wanaku_infra::registry::InMemoryRegistry;
+use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_types::credentials::CredentialPurpose;
 use wanaku_types::registry::{
     DEFAULT_NAMESPACE, ForwardEntry, ForwardRegistry, NamespaceEntry, NamespaceRegistry,
@@ -26,7 +26,7 @@ const FAILED: &str = "failedRegistrationCleanup";
 
 #[derive(Clone)]
 pub struct Lifecycle {
-    registry: InMemoryRegistry,
+    registry: RuntimeRegistry,
     commit_lock: Arc<Mutex<()>>,
 }
 
@@ -52,7 +52,7 @@ pub enum LifecycleError {
 }
 
 impl Lifecycle {
-    pub fn new(registry: InMemoryRegistry) -> Self {
+    pub fn new(registry: RuntimeRegistry) -> Self {
         Self {
             registry,
             commit_lock: Arc::new(Mutex::new(())),
@@ -60,7 +60,7 @@ impl Lifecycle {
     }
 
     /// Serialize registry checks and writes without holding the lock during discovery.
-    pub async fn commit<T>(&self, action: impl FnOnce(&InMemoryRegistry) -> T) -> T {
+    pub async fn commit<T>(&self, action: impl FnOnce(&RuntimeRegistry) -> T) -> T {
         let _guard = self.commit_guard().await;
         action(&self.registry)
     }
@@ -69,7 +69,7 @@ impl Lifecycle {
         self.commit_lock.lock().await
     }
 
-    pub const fn registry(&self) -> &InMemoryRegistry {
+    pub const fn registry(&self) -> &RuntimeRegistry {
         &self.registry
     }
 
@@ -133,15 +133,15 @@ impl Registration {
         format!("{}-progressive", self.base)
     }
 
-    pub fn mark_active(&self, registry: &InMemoryRegistry) -> Result<(), LifecycleError> {
+    pub fn mark_active(&self, registry: &RuntimeRegistry) -> Result<(), LifecycleError> {
         self.set_state(registry, ACTIVE)
     }
 
-    pub fn mark_failed(&self, registry: &InMemoryRegistry) -> Result<(), LifecycleError> {
+    pub fn mark_failed(&self, registry: &RuntimeRegistry) -> Result<(), LifecycleError> {
         self.set_state(registry, FAILED)
     }
 
-    fn set_state(&self, registry: &InMemoryRegistry, state: &str) -> Result<(), LifecycleError> {
+    fn set_state(&self, registry: &RuntimeRegistry, state: &str) -> Result<(), LifecycleError> {
         for mut namespace in self.owned_namespaces(registry)? {
             namespace.labels.insert(STATE.to_owned(), state.to_owned());
             registry
@@ -151,7 +151,7 @@ impl Registration {
         Ok(())
     }
 
-    pub fn views(registry: &InMemoryRegistry) -> Result<Vec<Forward>, LifecycleError> {
+    pub fn views(registry: &RuntimeRegistry) -> Result<Vec<Forward>, LifecycleError> {
         let namespaces = registry.list_namespaces();
         let names: BTreeSet<_> = namespaces.iter().filter_map(reservation_owner).collect();
         names
@@ -164,7 +164,7 @@ impl Registration {
             .collect()
     }
 
-    pub fn view(&self, registry: &InMemoryRegistry) -> Result<Forward, LifecycleError> {
+    pub fn view(&self, registry: &RuntimeRegistry) -> Result<Forward, LifecycleError> {
         let [conventional, progressive] = self.owned_namespaces(registry)?;
         let state = match label(&conventional.labels, STATE) {
             Some(ACTIVE) => LifecycleState::Active,
@@ -206,7 +206,7 @@ impl Registration {
         Ok(())
     }
 
-    fn reserve(&self, registry: &InMemoryRegistry) -> Result<(), LifecycleError> {
+    fn reserve(&self, registry: &RuntimeRegistry) -> Result<(), LifecycleError> {
         let conventional = self.conventional_namespace();
         let progressive = self.progressive_namespace();
         if namespace_is_occupied(registry, &conventional)
@@ -235,7 +235,7 @@ impl Registration {
         Ok(())
     }
 
-    fn conflicts_with_reservation(&self, registry: &InMemoryRegistry) -> bool {
+    fn conflicts_with_reservation(&self, registry: &RuntimeRegistry) -> bool {
         let conflicts = |labels: &HashMap<String, String>| {
             label(labels, BASE) == Some(self.base.as_str())
                 || label(labels, ID) == Some(self.id.as_str())
@@ -252,7 +252,7 @@ impl Registration {
     }
 
     pub fn lookup(
-        registry: &InMemoryRegistry,
+        registry: &RuntimeRegistry,
         forward: &str,
     ) -> Result<Option<Self>, LifecycleError> {
         let Some(namespace) = registry
@@ -296,7 +296,7 @@ impl Registration {
 
     fn owned_namespaces(
         &self,
-        registry: &InMemoryRegistry,
+        registry: &RuntimeRegistry,
     ) -> Result<[NamespaceEntry; 2], LifecycleError> {
         let names = [self.conventional_namespace(), self.progressive_namespace()];
         let get_owned = |name| {
@@ -351,7 +351,7 @@ pub fn reservation_base(namespace: &NamespaceEntry) -> Option<&str> {
     label(&namespace.labels, BASE)
 }
 
-fn namespace_is_occupied(registry: &InMemoryRegistry, name: &str) -> bool {
+fn namespace_is_occupied(registry: &RuntimeRegistry, name: &str) -> bool {
     registry.get_namespace(name).is_some()
         || registry
             .list_tools()
@@ -376,7 +376,7 @@ fn namespace_is_occupied(registry: &InMemoryRegistry, name: &str) -> bool {
 }
 
 /// Include namespace-only claims left by an in-progress registration or cleanup.
-pub fn protects_forward(registry: &InMemoryRegistry, name: &str) -> bool {
+pub fn protects_forward(registry: &RuntimeRegistry, name: &str) -> bool {
     registry
         .get_forward(name)
         .is_some_and(|entry| entry.labels.keys().any(|label| is_lifecycle_label(label)))
@@ -387,7 +387,7 @@ pub fn protects_forward(registry: &InMemoryRegistry, name: &str) -> bool {
 }
 
 /// Include either derived name when only one of the namespace records survives.
-pub fn protects_namespace(registry: &InMemoryRegistry, name: &str) -> bool {
+pub fn protects_namespace(registry: &RuntimeRegistry, name: &str) -> bool {
     registry
         .get_namespace(name)
         .is_some_and(|entry| entry.labels.keys().any(|label| is_lifecycle_label(label)))
@@ -408,7 +408,7 @@ pub fn protects_namespace(registry: &InMemoryRegistry, name: &str) -> bool {
 
 /// Revalidate the ownership and lifecycle state at the guarded publication point.
 pub fn validate_discovery(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     target: &ForwardEntry,
 ) -> Result<(), LifecycleError> {
     validate_publication(registry, target, true)
@@ -416,14 +416,14 @@ pub fn validate_discovery(
 
 /// Refresh can publish only against an active registration or unmanaged forward.
 pub fn validate_refresh(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     target: &ForwardEntry,
 ) -> Result<(), LifecycleError> {
     validate_publication(registry, target, false)
 }
 
 fn validate_publication(
-    registry: &InMemoryRegistry,
+    registry: &RuntimeRegistry,
     target: &ForwardEntry,
     initial: bool,
 ) -> Result<(), LifecycleError> {
@@ -468,7 +468,7 @@ mod tests {
         ID, Lifecycle, LifecycleError, Registration, STATE, label, protects_forward,
         protects_namespace, reservation_owner, validate_discovery, validate_refresh,
     };
-    use wanaku_infra::registry::{DiscoveredForward, ForwardCapabilities, InMemoryRegistry};
+    use wanaku_infra::registry::{DiscoveredForward, ForwardCapabilities, RuntimeRegistry};
     use wanaku_types::registry::{ForwardEntry, NamespaceEntry, NamespaceRegistry, ToolRegistry};
 
     fn target(name: &str) -> Result<ForwardEntry> {
@@ -481,7 +481,7 @@ mod tests {
     #[tokio::test]
     async fn conflicts_leave_empty_unowned_namespaces_untouched() -> Result<()> {
         for suffix in ["all", "progressive"] {
-            let registry = InMemoryRegistry::new();
+            let registry = RuntimeRegistry::new();
             let owner = format!("base-{suffix}");
             registry
                 .try_register_namespace(NamespaceEntry {
@@ -514,7 +514,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_tool_occupies_an_implicit_namespace() -> Result<()> {
-        let registry = InMemoryRegistry::new();
+        let registry = RuntimeRegistry::new();
         registry.register_tool(serde_json::from_value(serde_json::json!({
             "name": "existing", "description": "existing tool",
             "type": "mcp-forward", "uri": "https://example.test/mcp",
@@ -538,7 +538,7 @@ mod tests {
 
     #[tokio::test]
     async fn cloned_coordinators_serialize_name_and_base_claims() -> Result<()> {
-        let registry = InMemoryRegistry::new();
+        let registry = RuntimeRegistry::new();
         let lifecycle = Lifecycle::new(registry.clone());
         let concurrent = lifecycle.clone();
         let held = lifecycle.commit_guard().await;
@@ -569,7 +569,7 @@ mod tests {
 
     #[tokio::test]
     async fn validates_namespace_base_boundaries() {
-        let lifecycle = Lifecycle::new(InMemoryRegistry::new());
+        let lifecycle = Lifecycle::new(RuntimeRegistry::new());
         for base in ["", "-a", "a-", "a_b", "A", "é", &"a".repeat(52)] {
             assert_eq!(
                 lifecycle.reserve("forward", base).await,
@@ -584,11 +584,11 @@ mod tests {
     async fn persisted_namespaces_retain_reservations_without_a_forward() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let backend = Arc::new(FilePersistence::new(dir.path().join("registry.json")));
-        let registry = InMemoryRegistry::with_persistence(backend.clone());
+        let registry = RuntimeRegistry::with_persistence(backend.clone());
         let lifecycle = Lifecycle::new(registry.clone());
         let reservation = lifecycle.reserve("forward", "base").await?;
         registry.flush_persistence(Duration::from_secs(2))?;
-        let restored = InMemoryRegistry::with_persistence(backend);
+        let restored = RuntimeRegistry::with_persistence(backend);
         restored.load_persisted();
         let namespace = restored
             .get_namespace("base-progressive")
@@ -612,7 +612,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_duplicate_registration_identity() -> Result<()> {
-        let registry = InMemoryRegistry::new();
+        let registry = RuntimeRegistry::new();
         let lifecycle = Lifecycle::new(registry.clone());
         let registration = lifecycle.reserve("forward", "base").await?;
         let other = lifecycle.reserve("other", "other").await?;
@@ -657,7 +657,7 @@ mod tests {
 
     #[tokio::test]
     async fn publication_checks_identity_and_lifecycle_state() -> Result<()> {
-        let registry = InMemoryRegistry::new();
+        let registry = RuntimeRegistry::new();
         let lifecycle = Lifecycle::new(registry.clone());
         let registration = lifecycle.reserve("forward", "base").await?;
         let mut candidate = target("forward")?;
@@ -689,7 +689,7 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_state_still_holds_namespace_reservation() -> Result<()> {
-        let registry = InMemoryRegistry::new();
+        let registry = RuntimeRegistry::new();
         let lifecycle = Lifecycle::new(registry.clone());
         let registration = lifecycle.reserve("forward", "base").await?;
         let mut candidate = target("forward")?;

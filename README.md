@@ -45,7 +45,7 @@ cargo openapi --check crates/rhaf-api/openapi.json
 
 Core uses Wanaku's public `App::build` API and its Praxis/Pingora pipeline.
 Core pins Wanaku to commit
-[`2a4271a9a559b5150fa4b71b586cb0bf09a83baf`](https://github.com/wanaku-ai/wanaku/commit/2a4271a9a559b5150fa4b71b586cb0bf09a83baf).
+[`532d4eeff47b00b388c69cabbe2786562b113b93`](https://github.com/wanaku-ai/wanaku/commit/532d4eeff47b00b388c69cabbe2786562b113b93).
 The dependency disables the upstream admin UI. The MCP and management handlers
 share one registry, credential broker, and audit store. The public Wanaku
 management and reconnect services use guarded forward discovery publication.
