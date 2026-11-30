@@ -18,11 +18,9 @@ impl Harness {
     pub async fn verify_audit_shutdown_failure(&self) -> Result<()> {
         let directory = self.evidence.join("audit-failure-data");
         let process = self
-            .start(
+            .start_mcp_core(
                 self.core_command(&self.config(), &directory),
                 "audit-failure.log",
-                &self.management_url("/api/v1/tools"),
-                ExitPolicy::Core,
             )
             .await?;
         std::fs::create_dir(directory.join("audit-events.json.tmp"))?;

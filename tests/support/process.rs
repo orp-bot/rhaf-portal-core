@@ -10,8 +10,6 @@ use nix::{
 use std::os::unix::process::ExitStatusExt;
 use tokio::time::{Instant, sleep};
 
-use super::http::Http;
-
 #[derive(Clone, Copy)]
 pub enum ExitPolicy {
     Core,
@@ -49,7 +47,7 @@ impl Running {
         })
     }
 
-    pub async fn wait_ready(&mut self, http: &Http, url: &str) -> Result<()> {
+    pub async fn wait_ready(&mut self, mut ready: impl AsyncFnMut() -> bool) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(45);
         loop {
             ensure!(
@@ -57,7 +55,7 @@ impl Running {
                 "process exited; inspect {}",
                 self.log.display()
             );
-            if http.ready(url).await {
+            if ready().await {
                 return Ok(());
             }
             ensure!(
