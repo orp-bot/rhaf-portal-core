@@ -60,6 +60,7 @@ impl Harness {
         core.stop().await?;
         let output = std::fs::read_to_string(self.evidence.join(LOG))?;
         verify_retry_log_levels(&output);
+        verify_transport_log_levels(&output);
         Ok(())
     }
 
@@ -108,7 +109,7 @@ impl Harness {
         command.env("WANAKU_FORWARD_HEALTHCHECK_INTERVAL", interval);
         command.env(
             "RUST_LOG",
-            "info,wanaku_infra::mcp_client=debug,wanaku_server=debug",
+            "info,rmcp::transport::worker=debug,wanaku_infra::mcp_client=debug,wanaku_server=debug",
         );
         self.start(
             command,
@@ -170,6 +171,32 @@ fn verify_retry_log_levels(output: &str) {
             "expected one {level} status for {message}"
         );
     }
+}
+
+fn verify_transport_log_levels(output: &str) {
+    let worker_logs = output
+        .lines()
+        .filter(|line| line.contains("rmcp::transport::worker"));
+    let mut errors = worker_logs.clone().filter(|line| line.contains("ERROR"));
+    assert!(
+        errors
+            .next()
+            .is_some_and(|line| line.contains("status: 502")),
+        "expected the startup 502 transport error"
+    );
+    assert!(
+        errors.next().is_none(),
+        "a reconnect logged a transport error"
+    );
+    assert_eq!(
+        worker_logs
+            .filter(|line| line.contains("DEBUG")
+                && line.contains("forward discovery transport failed")
+                && line.contains("MCP handshake failed"))
+            .count(),
+        1,
+        "expected the repeated 502 transport failure at DEBUG"
+    );
 }
 
 fn verify_targets(
