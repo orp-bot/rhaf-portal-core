@@ -1,6 +1,8 @@
 // The capability conversion follows Wanaku's management discovery path. Its
 // prepared update only exposes a display string for failures, so reconnect
 // prepares the same inventory here while retaining the typed denial.
+mod transport;
+
 use std::collections::HashMap;
 
 use tracing::{info, warn};
@@ -8,7 +10,7 @@ use wanaku_infra::credentials::{
     CredentialAuditSink, CredentialBroker, CredentialRedactor, DiscoveryExchange,
     resolve_discovery_headers,
 };
-use wanaku_infra::mcp_client::{ForwardDiscovery, Listing, McpClientError, discover_forward};
+use wanaku_infra::mcp_client::{ForwardDiscovery, Listing, McpClientError};
 use wanaku_infra::registry::{DiscoveredForward, ForwardCapabilities, ForwardDiscoveryRequest};
 use wanaku_types::credentials::CredentialPurpose;
 use wanaku_types::registry::{
@@ -19,7 +21,7 @@ use wanaku_types::wasm::HostErrorKind;
 
 pub(super) const REDACTED_AUTH_PREFIX: &str = "Forward discovery denied: ";
 
-pub(super) struct DiscoveryFailure {
+pub(crate) struct DiscoveryFailure {
     pub message: String,
     pub denied: bool,
 }
@@ -33,21 +35,27 @@ impl DiscoveryFailure {
     }
 }
 
-pub(super) async fn discover(
+pub(crate) async fn discover(
     broker: &CredentialBroker,
-    audit_sink: &dyn CredentialAuditSink,
+    audit_sink: Option<&dyn CredentialAuditSink>,
     request: &ForwardDiscoveryRequest,
 ) -> Result<DiscoveredForward, DiscoveryFailure> {
     let forward = request.target();
+    if request
+        .previous()
+        .is_some_and(|previous| previous.address != forward.address)
+    {
+        broker.cache().invalidate_forward(forward.forward_id());
+    }
     let DiscoveryExchange { headers, redactor } =
-        resolve_discovery_headers(broker, request.registry(), forward, Some(audit_sink))
+        resolve_discovery_headers(broker, request.registry(), forward, audit_sink)
             .await
             .map_err(|error| {
                 DiscoveryFailure::transient(format!(
                     "discovery credential brokerage failed: {error}"
                 ))
             })?;
-    let discovery = discover_forward(&forward.address, headers)
+    let discovery = transport::discover_forward(&forward.address, headers)
         .await
         .map_err(|error| discovery_failure(forward, &redactor, &error))?;
     prepare_from_discovery(forward, redact_discovery(&redactor, discovery))
@@ -343,8 +351,8 @@ mod tests {
     use wanaku_types::registry::{BindingRegistry, ForwardEntry, ForwardRegistry};
 
     use super::{REDACTED_AUTH_PREFIX, discovery_failure};
+    use crate::lifecycle::Lifecycle;
     use crate::reconnect::{Reconnect, Schedule};
-    use rhaf_portal_core::lifecycle::Lifecycle;
 
     struct AuditSink;
 
@@ -388,6 +396,31 @@ mod tests {
         })
         .await??;
         assert!(matches!(retries["remote"].schedule, Schedule::Paused));
+        verify_restored_denial(&registry, &reconnect, &listener).await
+    }
+
+    #[tokio::test]
+    async fn bootstrap_preserves_redacted_denial_without_another_probe() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let registry = credential_registry(&format!("http://{}", listener.local_addr()?))?;
+        let diagnostic = McpClientError::InsufficientScope {
+            url: "[redacted]".to_owned(),
+        }
+        .to_string();
+        let reconnect = credential_reconnect(&registry, &diagnostic);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (_, fixture) = tokio::join!(
+                super::super::discover_configured_forward(
+                    &registry,
+                    &reconnect.broker,
+                    &reconnect.audit_sink,
+                    "remote",
+                ),
+                reject_bound_credential(&listener, "403 Forbidden", &diagnostic)
+            );
+            fixture
+        })
+        .await??;
         verify_restored_denial(&registry, &reconnect, &listener).await
     }
 

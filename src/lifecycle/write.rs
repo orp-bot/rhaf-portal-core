@@ -2,15 +2,16 @@ use std::time::Duration;
 
 use rhaf_api::models::{Forward, ForwardRequest};
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
-use wanaku_infra::registry::{ForwardDiscoveryRequest, ForwardPublicationError, RuntimeRegistry};
-use wanaku_server::management::{
-    PreparedForwardUpdate, apply_forward_update, prepare_forward_update,
+use wanaku_infra::registry::{
+    DiscoveredForward, ForwardDiscoveryRequest, ForwardPublicationError, RuntimeRegistry,
 };
 use wanaku_types::credentials::{CredentialPurpose, binding::NormalizedOrigin};
 use wanaku_types::persistence::PersistenceError;
 use wanaku_types::registry::{ForwardEntry, ForwardRegistry, validate_namespace_name};
 
 use super::{Lifecycle, LifecycleError, Registration, validate_discovery};
+use crate::reconnect::discovery::discover;
+use crate::reconnect::publish_discovery;
 
 const PERSISTENCE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -48,13 +49,12 @@ impl Lifecycle {
     ) -> Result<(WriteOutcome, Forward), WriteError> {
         validate_request(&request).map_err(WriteError::InvalidRequest)?;
         let (registration, discovery) = Box::pin(self.begin_write(request, mode)).await?;
-        let target = Box::new(discovery.target().clone());
-        let prepared = Box::pin(prepare(broker, audit_sink, discovery)).await;
+        let result = Box::pin(prepare(broker, audit_sink, &discovery)).await;
 
         // Keep publication and the response view together while waiting for the registry flush.
         let _commit = self.commit_guard().await;
         let registry = self.registry();
-        let outcome = publish(registry, &registration, &target, *prepared, mode)?;
+        let outcome = publish(registry, &registration, discovery, *result, mode)?;
         wait_for_persistence(registry.clone()).await?;
         Ok((outcome, registration.view(registry)?))
     }
@@ -79,20 +79,24 @@ impl Lifecycle {
 async fn prepare(
     broker: &CredentialBroker,
     audit_sink: Option<&dyn CredentialAuditSink>,
-    discovery: ForwardDiscoveryRequest,
-) -> Box<PreparedForwardUpdate> {
-    Box::new(prepare_forward_update(broker, audit_sink, discovery).await)
+    discovery: &ForwardDiscoveryRequest,
+) -> Box<Result<DiscoveredForward, String>> {
+    Box::new(
+        discover(broker, audit_sink, discovery)
+            .await
+            .map_err(|failure| failure.message),
+    )
 }
 
 fn publish(
     registry: &RuntimeRegistry,
     registration: &Registration,
-    target: &ForwardEntry,
-    prepared: PreparedForwardUpdate,
+    request: ForwardDiscoveryRequest,
+    result: Result<DiscoveredForward, String>,
     mode: WriteMode,
 ) -> Result<WriteOutcome, WriteError> {
-    validate_discovery(registry, target)?;
-    match (mode, apply_forward_update(registry, prepared)) {
+    validate_discovery(registry, request.target())?;
+    match (mode, publish_discovery(registry, request, result)) {
         (WriteMode::Replace, Ok(_)) => Ok(WriteOutcome::Replaced),
         (WriteMode::Create, Ok(_)) => {
             registration.mark_active(registry)?;

@@ -13,8 +13,8 @@ use tokio::sync::Mutex;
 use tracing::info;
 use wanaku_server::app::App;
 
-use crate::reconnect::Reconnect;
 use crate::startup::Args;
+use rhaf_portal_core::reconnect::Reconnect;
 
 pub fn run(
     args: &Args,

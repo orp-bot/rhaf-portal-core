@@ -7,19 +7,16 @@ mod feature_config;
 mod listeners;
 mod management;
 mod persistence;
-mod reconnect;
 mod runtime;
 mod startup;
 
 use clap::Parser;
+use rhaf_portal_core::reconnect;
 
 const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (Wanaku 532d4eeff47b00b388c69cabbe2786562b113b93)"
 );
-
-const ASSEMBLY_ERROR: &str =
-    "Wanaku application assembly failed; check bootstrap feature and pipeline configuration";
 
 fn main() -> anyhow::Result<()> {
     let args = startup::Args::parse();
@@ -50,22 +47,17 @@ fn run(
     let management = startup::bind_management(args.management_listen)?;
     let (resources, persistence, snapshot) = startup::resources(&args.data_dir)?;
     startup::validate_lifecycle_bootstrap(bootstrap.as_ref(), &snapshot)?;
-    let app = wanaku_server::app::App::build(
-        &wanaku_server::app::AppSettings {
+    let app = startup::assemble_app(
+        wanaku_server::app::AppSettings {
             pipeline,
             wanaku_config: bootstrap.as_ref(),
             governance,
             plugins_dir: None,
         },
         resources,
-    )
-    .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
-    if wanaku_types::config::ENV
-        .forward_healthcheck_interval
-        .is_some()
-    {
-        reconnect::invalidate_stale_auth_failures(&app.registry, &snapshot, bootstrap.as_ref());
-    }
+        &snapshot,
+    )?;
+    reconnect::invalidate_stale_auth_failures(&app.registry, &snapshot, bootstrap.as_ref());
     drop(snapshot);
     persistence.activate()?;
     let runtime_result = runtime::run(args, pipeline, app, management, catalog);
