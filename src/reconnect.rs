@@ -150,48 +150,24 @@ fn matches_redacted_diagnostic(message: &str, expected: &str) -> bool {
     false
 }
 
-pub fn invalidate_stale_auth_failures(
+/// Keep restored denials paused while their referenced binding definitions match.
+#[doc(hidden)]
+pub fn should_discover_at_startup(
     registry: &RuntimeRegistry,
     snapshot: &RegistrySnapshot,
-    bootstrap: Option<&serde_yaml::Value>,
-) {
-    let Some(config) = bootstrap else {
-        return;
-    };
-    let saved = snapshot
-        .bindings
-        .iter()
-        .map(|binding| (&binding.id, binding))
-        .collect::<HashMap<_, _>>();
-    for forward in snapshot
-        .forwards
-        .iter()
-        .filter(|forward| !forward.available && auth_failure(forward))
-    {
-        let binding_changed = forward
-            .credential_bindings
-            .values()
-            .any(|id| registry.get_binding(id).as_ref() != saved.get(id).copied());
-        if !binding_changed || discovered_at_startup(config, &forward.name) {
-            continue;
-        }
-        // A retained forward was not rediscovered by Wanaku at startup.
-        registry.update_forward_if(
-            &forward.name,
-            |entry| !entry.available && entry.status_message == forward.status_message,
-            |entry| entry.status_message = None,
-        );
-    }
-}
-
-fn discovered_at_startup(config: &serde_yaml::Value, name: &str) -> bool {
-    config
-        .get("forwards")
-        .and_then(serde_yaml::Value::as_sequence)
-        .is_some_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| entry.get("name").and_then(serde_yaml::Value::as_str) == Some(name))
+    forward: &ForwardEntry,
+) -> bool {
+    forward.is_static
+        || forward.available
+        || !auth_failure(forward)
+        || forward.credential_bindings.values().any(|id| {
+            let saved = snapshot.bindings.iter().find(|binding| &binding.id == id);
+            let current = registry.get_binding(id).map(|mut binding| {
+                // Wanaku assigns a fresh cache identity when it loads a binding.
+                binding.cache_generation = saved.map_or(0, |binding| binding.cache_generation);
+                binding
+            });
+            current.as_ref() != saved
         })
 }
 
@@ -542,8 +518,8 @@ mod tests {
     use super::{
         BindingRegistry, CredentialAuditSink, CredentialBinding, CredentialBroker, Duration,
         ForwardEntry, ForwardRegistry, HashMap, Instant, Lifecycle, Reconnect, RegistrySnapshot,
-        Retry, RuntimeRegistry, Schedule, auth_failure, invalidate_stale_auth_failures,
-        next_schedule, referenced_bindings,
+        Retry, RuntimeRegistry, Schedule, auth_failure, next_schedule, referenced_bindings,
+        should_discover_at_startup,
     };
 
     struct AuditSink;
@@ -705,33 +681,38 @@ mod tests {
     }
 
     #[test]
-    fn startup_binding_changes_invalidate_retained_auth_failures() -> Result<()> {
+    fn startup_discovery_preserves_denials_until_a_binding_changes() -> Result<()> {
+        use wanaku_types::credentials::SecretRef;
+
         let registry = RuntimeRegistry::new();
         let mut entry = forward("MCP server at [redacted] requires authentication (HTTP 401)");
-        let binding = binding()?;
+        let mut binding = binding()?;
         entry.credential_bindings.insert(
             wanaku_types::credentials::CredentialPurpose::Invocation,
             binding.id.clone(),
         );
-        registry.register_forward(entry.clone());
-        let snapshot = RegistrySnapshot {
-            forwards: vec![entry.clone()],
-            ..RegistrySnapshot::default()
-        };
-        let config = serde_yaml::Value::default();
-        invalidate_stale_auth_failures(&registry, &snapshot, Some(&config));
-        assert!(
-            registry
-                .get_forward(&entry.name)
-                .is_some_and(|current| auth_failure(&current))
-        );
+        let mut snapshot = RegistrySnapshot::default();
+        assert!(!should_discover_at_startup(&registry, &snapshot, &entry));
+        registry.register_binding(binding.clone());
+        assert!(should_discover_at_startup(&registry, &snapshot, &entry));
+
+        let active = registry
+            .get_binding(&binding.id)
+            .context("active binding")?;
+        assert_ne!(active.cache_generation, binding.cache_generation);
+        snapshot.bindings.push(binding.clone());
+        assert!(!should_discover_at_startup(&registry, &snapshot, &entry));
+
+        binding.secret_refs = vec![SecretRef::parse("env:ROTATED_TEST_SECRET")?];
         registry.register_binding(binding);
-        invalidate_stale_auth_failures(&registry, &snapshot, Some(&config));
-        assert!(
-            registry
-                .get_forward(&entry.name)
-                .is_some_and(|current| current.status_message.is_none())
-        );
+        assert!(should_discover_at_startup(&registry, &snapshot, &entry));
+
+        entry.is_static = true;
+        assert!(should_discover_at_startup(
+            &RuntimeRegistry::new(),
+            &RegistrySnapshot::default(),
+            &entry
+        ));
         Ok(())
     }
 

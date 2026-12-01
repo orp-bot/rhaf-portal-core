@@ -166,8 +166,9 @@ Core checks unavailable forwards every 30 seconds by default. Set
 `WANAKU_FORWARD_HEALTHCHECK_INTERVAL` to change the interval in seconds, or set
 it to `0` to disable background checks. After an HTTP 401 authentication or
 HTTP 403 access denial, Core pauses retries until the forward definition or a
-referenced credential binding changes. A manual refresh can also resume retries
-if it replaces the denial with a retryable failure. For other
+referenced credential binding changes. A restart keeps this pause for forwards
+restored from the registry with unchanged bindings. A manual refresh can also
+resume retries if it replaces the denial with a retryable failure. For other
 failures, Core doubles the delay after each failed retry, up to 32 times the
 check interval. The delay grows even if the failure message changes. Core logs
 consecutive identical retry failures at DEBUG, including their transport

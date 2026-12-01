@@ -145,20 +145,36 @@ fn implicit_forward_namespaces(
 
 fn register_and_discover(
     app: &App,
-    mut forwards: Vec<ForwardEntry>,
+    forwards: Vec<ForwardEntry>,
     retained: &RegistrySnapshot,
 ) -> Result<()> {
     if forwards.is_empty() {
         return Ok(());
     }
-    for forward in &mut forwards {
-        forward.available = false;
+    for forward in &forwards {
         app.registry
-            .try_register_forward(forward.clone())
+            .try_register_forward(ForwardEntry {
+                available: false,
+                ..forward.clone()
+            })
             .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
         tracing::info!(forward = %forward.name, is_static = forward.is_static, "registered startup forward");
     }
     restore_disabled_entries(app, retained);
+    discover_startup_forwards(app, forwards, retained)
+}
+
+fn discover_startup_forwards(
+    app: &App,
+    mut forwards: Vec<ForwardEntry>,
+    retained: &RegistrySnapshot,
+) -> Result<()> {
+    use rhaf_portal_core::reconnect::{discover_configured_forward, should_discover_at_startup};
+
+    forwards.retain(|forward| should_discover_at_startup(&app.registry, retained, forward));
+    if forwards.is_empty() {
+        return Ok(());
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -166,7 +182,7 @@ fn register_and_discover(
     runtime.block_on(async {
         for forward in forwards {
             tracing::info!(forward = %forward.name, "discovering from forward");
-            Box::pin(rhaf_portal_core::reconnect::discover_configured_forward(
+            Box::pin(discover_configured_forward(
                 &app.registry,
                 &app.broker,
                 &app.audit_sink,
