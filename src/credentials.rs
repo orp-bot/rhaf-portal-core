@@ -110,6 +110,7 @@ mod tests {
                 max_ttl_seconds: Some(60),
             },
             revision: 1,
+            cache_generation: 0,
         })
     }
 

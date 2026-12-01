@@ -11,11 +11,10 @@ mod runtime;
 mod startup;
 
 use clap::Parser;
-use rhaf_portal_core::reconnect;
 
 const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    " (Wanaku 532d4eeff47b00b388c69cabbe2786562b113b93)"
+    " (Wanaku c01201ae325d0a6d3fa67032c3f17bd87cc542f2)"
 );
 
 fn main() -> anyhow::Result<()> {
@@ -57,7 +56,6 @@ fn run(
         resources,
         &snapshot,
     )?;
-    reconnect::invalidate_stale_auth_failures(&app.registry, &snapshot, bootstrap.as_ref());
     drop(snapshot);
     persistence.activate(&app.registry)?;
     let runtime_result = runtime::run(args, pipeline, app, management, catalog);

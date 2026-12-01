@@ -118,6 +118,7 @@ fn discovery_target(request: ForwardRequest) -> (String, ForwardEntry) {
         server_info: None,
         labels: request.labels.into_iter().collect(),
         available: false,
+        is_static: false,
         status_message: None,
         credential_bindings: [
             (

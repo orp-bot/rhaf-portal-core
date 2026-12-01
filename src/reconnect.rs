@@ -560,6 +560,7 @@ mod tests {
             labels: HashMap::new(),
             server_info: None,
             available: false,
+            is_static: false,
             status_message: Some(status.to_owned()),
             credential_bindings: HashMap::new(),
         }

@@ -16,7 +16,10 @@ use wanaku_types::audit::AuditPersistence;
 use wanaku_types::credentials::{CredentialBinding, NormalizedOrigin, ResolverRegistry};
 use wanaku_types::governance::{GovernanceConfig, GovernanceConfigError};
 use wanaku_types::persistence::{PersistenceBackend, PersistenceError, RegistrySnapshot};
-use wanaku_types::registry::{DEFAULT_NAMESPACE, ForwardEntry, NamespaceEntry};
+use wanaku_types::registry::{
+    DEFAULT_NAMESPACE, ForwardEntry, ForwardRegistry, NamespaceEntry, PromptRegistry,
+    ResourceRegistry, ToolRegistry,
+};
 
 const ASSEMBLY_ERROR: &str =
     "Wanaku application assembly failed; check bootstrap feature and pipeline configuration";
@@ -26,73 +29,51 @@ pub fn assemble_app(
     mut resources: AppResources,
     retained: &RegistrySnapshot,
 ) -> Result<App> {
-    let Some(config) = settings.wanaku_config else {
-        return App::build(&settings, resources).map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR));
-    };
-    let forwards: Vec<ForwardEntry> = bootstrap_entries(config, "forwards")?;
-    if forwards.is_empty() {
-        return App::build(&settings, resources).map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR));
+    let mut forwards = retained.forwards.clone();
+    for forward in &mut forwards {
+        forward.is_static = false;
     }
-    let config = separate_forward_discovery(config, &forwards, retained)?;
-    stage_forward_moves(&mut resources.persistence, &config, &forwards, retained)?;
+    if let Some(config) = settings.wanaku_config {
+        for mut forward in bootstrap_entries::<ForwardEntry>(config, "forwards")? {
+            forwards.retain(|saved| saved.name != forward.name);
+            forward.is_static = true;
+            forwards.push(forward);
+        }
+    }
+    let config = settings
+        .wanaku_config
+        .map(|config| separate_forward_discovery(config, &forwards, retained))
+        .transpose()?;
+    if !retained.forwards.is_empty() {
+        stage_retained_forwards(&mut resources.persistence);
+    }
     let app = App::build(
         &AppSettings {
-            wanaku_config: Some(&config),
+            wanaku_config: config.as_ref(),
             ..settings
         },
         resources,
     )
     .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
-    register_and_discover(&app, forwards)?;
+    register_and_discover(&app, forwards, retained)?;
     Ok(app)
 }
 
-fn stage_forward_moves(
-    persistence: &mut AppPersistence,
-    config: &serde_yaml::Value,
-    forwards: &[ForwardEntry],
-    retained: &RegistrySnapshot,
-) -> Result<()> {
-    let namespaces: Vec<NamespaceEntry> = bootstrap_entries(config, "namespaces")?;
-    let virtual_names: HashSet<_> = namespaces
-        .iter()
-        .filter(|namespace| namespace.is_virtual())
-        .map(|namespace| namespace.name.as_str())
-        .collect();
-    let replaced: HashSet<_> = forwards
-        .iter()
-        .map(|forward| forward.name.as_str())
-        .collect();
-    let moving: HashSet<_> = retained
-        .forwards
-        .iter()
-        .filter(|forward| {
-            replaced.contains(forward.name.as_str())
-                && virtual_names.contains(forward.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE))
-        })
-        .map(|forward| forward.name.clone())
-        .collect();
-    if !moving.is_empty()
-        && let Some(backend) = persistence.registry.take()
-    {
-        persistence.registry = Some(Arc::new(ConfiguredForwardPersistence { backend, moving }));
+fn stage_retained_forwards(persistence: &mut AppPersistence) {
+    if let Some(backend) = persistence.registry.take() {
+        persistence.registry = Some(Arc::new(DeferredForwardPersistence { backend }));
     }
-    Ok(())
 }
 
-struct ConfiguredForwardPersistence {
+struct DeferredForwardPersistence {
     backend: Arc<dyn PersistenceBackend>,
-    moving: HashSet<String>,
 }
 
-impl PersistenceBackend for ConfiguredForwardPersistence {
+impl PersistenceBackend for DeferredForwardPersistence {
     fn load(&self) -> Result<RegistrySnapshot, PersistenceError> {
         let mut snapshot = self.backend.load()?;
-        // The configured definitions replace these entries before serving.
-        // Remove their old occupancy before App validates virtual namespaces.
-        snapshot
-            .forwards
-            .retain(|forward| !self.moving.contains(&forward.name));
+        // Core probes every forward after assembly with its own discovery transport.
+        snapshot.forwards.clear();
         Ok(snapshot)
     }
 
@@ -162,14 +143,22 @@ fn implicit_forward_namespaces(
         .map_err(Into::into)
 }
 
-fn register_and_discover(app: &App, mut forwards: Vec<ForwardEntry>) -> Result<()> {
+fn register_and_discover(
+    app: &App,
+    mut forwards: Vec<ForwardEntry>,
+    retained: &RegistrySnapshot,
+) -> Result<()> {
+    if forwards.is_empty() {
+        return Ok(());
+    }
     for forward in &mut forwards {
         forward.available = false;
         app.registry
             .try_register_forward(forward.clone())
             .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
-        tracing::info!(forward = %forward.name, "registered forward from config");
+        tracing::info!(forward = %forward.name, is_static = forward.is_static, "registered startup forward");
     }
+    restore_disabled_entries(app, retained);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -187,6 +176,36 @@ fn register_and_discover(app: &App, mut forwards: Vec<ForwardEntry>) -> Result<(
         }
     });
     Ok(())
+}
+
+fn restore_disabled_entries(app: &App, retained: &RegistrySnapshot) {
+    let owns_entry = |forward_id: Option<&str>, namespace: Option<&str>| {
+        forward_id
+            .and_then(|id| app.registry.get_forward(id))
+            .is_some_and(|forward| {
+                forward.namespace.as_deref() == Some(namespace.unwrap_or(DEFAULT_NAMESPACE))
+            })
+    };
+    app.registry
+        .register_tools_unless_taken(disabled_entries(&retained.tools, |entry| {
+            !entry.enabled && owns_entry(entry.forward_id.as_deref(), entry.namespace.as_deref())
+        }));
+    app.registry
+        .register_resources_unless_taken(disabled_entries(&retained.resources, |entry| {
+            !entry.enabled && owns_entry(entry.forward_id.as_deref(), entry.namespace.as_deref())
+        }));
+    app.registry
+        .register_prompts_unless_taken(disabled_entries(&retained.prompts, |entry| {
+            !entry.enabled && owns_entry(entry.forward_id.as_deref(), entry.namespace.as_deref())
+        }));
+}
+
+fn disabled_entries<T: Clone>(entries: &[T], keep: impl Fn(&T) -> bool) -> Vec<T> {
+    entries
+        .iter()
+        .filter(|entry| keep(entry))
+        .cloned()
+        .collect()
 }
 
 const DIAGNOSTIC_SECTIONS: [&str; 13] = [
@@ -502,7 +521,7 @@ mod lifecycle_bootstrap_tests {
 
     use super::{
         AppPersistence, NamespaceEntry, PersistenceBackend, RegistrySnapshot, bootstrap_entries,
-        separate_forward_discovery, stage_forward_moves, validate_lifecycle_bootstrap,
+        separate_forward_discovery, stage_retained_forwards, validate_lifecycle_bootstrap,
     };
 
     #[test]
@@ -561,8 +580,7 @@ mod lifecycle_bootstrap_tests {
             "forwards: [{name: probe, address: 'http://127.0.0.1', namespace: current}]\n\
              namespaces: [{name: current}, {name: former, members: [current]}]",
         )?;
-        let forwards = bootstrap_entries(&config, "forwards")?;
-        stage_forward_moves(&mut persistence, &config, &forwards, &retained)?;
+        stage_retained_forwards(&mut persistence);
         let backend = persistence.registry.context("registry backend missing")?;
         let registry = RuntimeRegistry::with_persistence(backend);
         registry.load_persisted();

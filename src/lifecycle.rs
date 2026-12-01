@@ -463,6 +463,7 @@ mod tests {
 
     use anyhow::{Context, Result};
     use wanaku_infra::persistence::FilePersistence;
+    use wanaku_types::persistence::PersistenceBackend;
 
     use super::{
         ID, Lifecycle, LifecycleError, Registration, STATE, label, protects_forward,
@@ -649,9 +650,22 @@ mod tests {
         registry.flush_persistence(Duration::from_secs(2))?;
         drop(registry);
 
-        let restored = RuntimeRegistry::with_persistence(Arc::new(FilePersistence::new(path)));
+        let backend = Arc::new(FilePersistence::new(path));
+        let snapshot = backend.load()?;
+        let saved = snapshot
+            .forwards
+            .iter()
+            .find(|forward| forward.name == name)
+            .context("persisted refreshed forward")?;
+        assert!(saved.available);
+        assert_eq!(saved.status_message, None);
+
+        let restored = RuntimeRegistry::with_persistence(backend);
         restored.load_persisted();
-        assert_refreshed_forward(&restored, name)
+        let forward = restored.get_forward(name).context("restored forward")?;
+        assert!(!forward.available);
+        assert_eq!(forward.status_message, None);
+        Ok(())
     }
 
     fn register_unavailable_forward(registry: &RuntimeRegistry, name: &str) -> Result<()> {

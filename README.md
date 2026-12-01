@@ -157,6 +157,11 @@ HTTP forwards remain available.
 Keep credentials out of forward URLs, including query parameters. The pinned
 Wanaku version can write these URLs to logs.
 
+At startup, Core discovers forwards from `wanaku.yaml` and from the registry.
+The registry saves forwards created through management. Core reads static
+forwards from `wanaku.yaml` on each start. Discovery preserves disabled entries
+when their forward and namespace still match.
+
 Core checks unavailable forwards every 30 seconds by default. Set
 `WANAKU_FORWARD_HEALTHCHECK_INTERVAL` to change the interval in seconds, or set
 it to `0` to disable background checks. After an HTTP 401 authentication or

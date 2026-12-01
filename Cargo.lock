@@ -6160,7 +6160,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-action-policy"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6180,7 +6180,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-audit"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "form_urlencoded",
@@ -6197,7 +6197,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-evaluator"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6221,7 +6221,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-intercept"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6237,7 +6237,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-mcp-metadata"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6255,7 +6255,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-metrics"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "http",
@@ -6269,7 +6269,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-plugins"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "http",
@@ -6290,7 +6290,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-simulation"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6311,7 +6311,7 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-tool-handler"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "http",
@@ -6333,7 +6333,7 @@ dependencies = [
 [[package]]
 name = "wanaku-filters"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6354,7 +6354,7 @@ dependencies = [
 [[package]]
 name = "wanaku-infra"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "dashmap",
@@ -6377,7 +6377,7 @@ dependencies = [
 [[package]]
 name = "wanaku-server"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6386,6 +6386,7 @@ dependencies = [
  "http",
  "nix 0.32.0",
  "openssl",
+ "percent-encoding",
  "praxis-ai-filters",
  "praxis-proxy-core",
  "praxis-proxy-filter",
@@ -6417,7 +6418,7 @@ dependencies = [
 [[package]]
 name = "wanaku-types"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=532d4eeff47b00b388c69cabbe2786562b113b93#532d4eeff47b00b388c69cabbe2786562b113b93"
+source = "git+https://github.com/wanaku-ai/wanaku?rev=c01201ae325d0a6d3fa67032c3f17bd87cc542f2#c01201ae325d0a6d3fa67032c3f17bd87cc542f2"
 dependencies = [
  "async-trait",
  "hex",
