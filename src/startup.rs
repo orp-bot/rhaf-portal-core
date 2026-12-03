@@ -657,7 +657,7 @@ pub fn governance(root: Option<&serde_yaml::Value>) -> Result<GovernanceConfig> 
 }
 
 pub fn lock_data_directory(directory: &Path) -> Result<File> {
-    std::fs::create_dir_all(directory).context("cannot create data directory")?;
+    create_data_directory(directory)?;
     // Keep this inode in place. Removing it permits two processes to lock different files.
     let lock = OpenOptions::new()
         .read(true)
@@ -669,6 +669,27 @@ pub fn lock_data_directory(directory: &Path) -> Result<File> {
     lock.try_lock()
         .context("data directory is already in use or cannot be locked")?;
     Ok(lock)
+}
+
+fn create_data_directory(directory: &Path) -> Result<()> {
+    let missing_parents: Vec<_> = directory
+        .ancestors()
+        .take_while(|path| !path.as_os_str().is_empty() && !path.is_dir())
+        .filter_map(Path::parent)
+        .collect();
+    std::fs::create_dir_all(directory).context("cannot create data directory")?;
+    // Flush the directory entries that make a new data directory reachable.
+    for parent in missing_parents.into_iter().rev() {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .context("cannot sync parent of data directory")?;
+    }
+    Ok(())
 }
 
 pub fn resources(
@@ -810,14 +831,15 @@ mod safety_tests {
     #[test]
     fn directory_lock_prevents_overlapping_owners_and_releases_on_drop() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let first = lock_data_directory(directory.path())?;
-        assert!(lock_data_directory(directory.path()).is_err());
+        let data = directory.path().join("new").join("data");
+        let first = lock_data_directory(&data)?;
+        assert!(lock_data_directory(&data).is_err());
         drop(first);
-        let second = lock_data_directory(directory.path())?;
-        assert!(directory.path().join(".lock").is_file());
-        assert!(lock_data_directory(directory.path()).is_err());
+        let second = lock_data_directory(&data)?;
+        assert!(data.join(".lock").is_file());
+        assert!(lock_data_directory(&data).is_err());
         drop(second);
-        assert!(lock_data_directory(directory.path()).is_ok());
+        assert!(lock_data_directory(&data).is_ok());
         Ok(())
     }
 
