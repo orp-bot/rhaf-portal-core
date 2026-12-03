@@ -11,7 +11,9 @@ use http::{Response, StatusCode};
 use pingora_core::apps::http_app::ServeHttp;
 use pingora_core::protocols::http::ServerSession;
 use rhaf_api::models::Catalog;
-use rhaf_portal_core::lifecycle::{Lifecycle, Reservations, is_lifecycle_label};
+use rhaf_portal_core::lifecycle::{
+    Lifecycle, Reservations, is_lifecycle_label, namespace_is_deleting,
+};
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_server::management::WanakuManagementService;
@@ -19,7 +21,8 @@ use wanaku_types::agents::AgentEntry;
 use wanaku_types::feature::HttpContext;
 use wanaku_types::http_response::{json_err, json_ok};
 use wanaku_types::registry::{
-    DEFAULT_NAMESPACE, ForwardEntry, ForwardRegistry, NamespaceEntry, ToolEntry, ToolRegistry,
+    DEFAULT_NAMESPACE, ForwardEntry, ForwardRegistry, NamespaceEntry, PromptRegistry,
+    ResourceRegistry, ToolEntry, ToolRegistry,
 };
 
 const MAX_BODY_BYTES: usize = 1_048_576;
@@ -248,6 +251,9 @@ fn capability_write_conflicts(
                 .find(|(key, _)| key == "namespace")
                 .map_or_else(|| DEFAULT_NAMESPACE.into(), |(_, value)| value);
             registry.protects_namespace(&namespace)
+                && !(ctx.method == "DELETE"
+                    && namespace_is_deleting(registry.registry, &namespace)
+                    && unmanaged_capability(registry.registry, collection, &namespace, child))
         }
         ("agents", "POST", "") if ctx.path == "/api/v1/agents" => {
             serde_json::from_str::<AgentEntry>(body)
@@ -258,6 +264,26 @@ fn capability_write_conflicts(
             .filter(|(ns, name)| !ns.is_empty() && !name.is_empty() && !name.contains('/'))
             .is_some_and(|(ns, _)| registry.protects_namespace(ns)),
         ("tool-handlers", "PUT", "") => handler_snapshot_conflicts(registry, body),
+        _ => false,
+    }
+}
+
+fn unmanaged_capability(
+    registry: &RuntimeRegistry,
+    collection: &str,
+    namespace: &str,
+    name: &str,
+) -> bool {
+    match collection {
+        "tools" => registry
+            .get_tool(namespace, name)
+            .is_some_and(|entry| entry.forward_id.is_none() && entry.type_ != "wasm"),
+        "resources" => registry
+            .get_resource(namespace, name)
+            .is_some_and(|entry| entry.forward_id.is_none()),
+        "prompts" => registry
+            .get_prompt(namespace, name)
+            .is_some_and(|entry| entry.forward_id.is_none()),
         _ => false,
     }
 }

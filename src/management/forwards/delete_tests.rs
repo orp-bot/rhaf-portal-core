@@ -10,7 +10,8 @@ use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_types::feature::HttpContext;
 use wanaku_types::persistence::{PersistenceBackend, PersistenceError, RegistrySnapshot};
 use wanaku_types::registry::{
-    BindingRegistry, ForwardEntry, ForwardRegistry, NamespaceRegistry, ToolRegistry,
+    BindingRegistry, ForwardEntry, ForwardRegistry, NamespaceRegistry, PromptRegistry,
+    ResourceRegistry, ToolRegistry,
 };
 
 use crate::management::{ManagementService, tests::service_with_registry};
@@ -162,6 +163,7 @@ async fn marker_failure_preserves_the_forward_and_reservation() -> Result<()> {
     let storage = Arc::new(Storage::new());
     let registry = RuntimeRegistry::with_persistence(storage.clone());
     let service = setup(&registry).await?;
+    register_cleanup_tool(&registry, "discovered", Some("managed"))?;
     registry.flush_persistence(WAIT)?;
     storage.fail_marker.store(true, Ordering::Relaxed);
     assert_eq!(
@@ -170,6 +172,11 @@ async fn marker_failure_preserves_the_forward_and_reservation() -> Result<()> {
     );
     assert!(registry.get_forward("managed").is_some());
     assert!(registry.get_namespace("owned-progressive").is_some());
+    assert_eq!(
+        raw_capability_delete(&service, "tools", "discovered").await,
+        StatusCode::CONFLICT
+    );
+    assert!(registry.get_tool("owned-all", "discovered").is_some());
     assert_deleting(&service).await?;
     storage.fail_marker.store(false, Ordering::Relaxed);
     assert_eq!(delete_status(&service).await, StatusCode::OK);
@@ -255,16 +262,32 @@ async fn final_timeout_keeps_the_reservation_until_a_retry_acknowledges_completi
 
 fn seed_cleanup_inventory(registry: &RuntimeRegistry) -> Result<()> {
     for (name, owner) in [("discovered", Some("managed")), ("unrelated", None)] {
-        registry.register_tool(serde_json::from_value(serde_json::json!({
-            "name": name, "description": "test tool", "type": "mcp-forward",
-            "uri": "https://example.test/mcp", "inputSchema": {},
-            "namespace": "owned-all", "forwardId": owner,
-        }))?);
+        register_cleanup_tool(registry, name, owner)?;
     }
+    registry.register_resource(serde_json::from_value(serde_json::json!({
+        "name": "unrelated", "location": "test://fixture", "type": "test",
+        "namespace": "owned-all"
+    }))?);
+    registry.register_prompt(serde_json::from_value(serde_json::json!({
+        "name": "unrelated", "namespace": "owned-all"
+    }))?);
     registry.register_binding(serde_json::from_value(serde_json::json!({
         "id": "configured", "forwardId": "managed", "origin": "http://example.test",
         "mechanism": {"type": "bearer"}, "secretRefs": ["env:TEST_TOKEN"],
         "allowedPurposes": ["invocation"]
+    }))?);
+    Ok(())
+}
+
+fn register_cleanup_tool(
+    registry: &RuntimeRegistry,
+    name: &str,
+    owner: Option<&str>,
+) -> Result<()> {
+    registry.register_tool(serde_json::from_value(serde_json::json!({
+        "name": name, "description": "test tool", "type": "mcp-forward",
+        "uri": "https://example.test/mcp", "inputSchema": {},
+        "namespace": "owned-all", "forwardId": owner,
     }))?);
     Ok(())
 }
@@ -289,10 +312,32 @@ async fn cleanup_removes_owned_capabilities_and_resumes_without_progressive_name
     assert!(matches!(view.data.state, LifecycleState::Deleting));
 
     assert_foreign_namespace_conflicts(&restarted, &registry).await?;
-    assert!(registry.remove_tool("owned-all", "unrelated"));
+    for collection in ["tools", "resources", "prompts"] {
+        assert_eq!(
+            raw_capability_delete(&restarted, collection, "unrelated").await,
+            StatusCode::OK
+        );
+    }
     assert_eq!(delete_status(&restarted).await, StatusCode::OK);
     assert!(registry.get_binding("configured").is_some());
     Ok(())
+}
+
+async fn raw_capability_delete(
+    service: &ManagementService,
+    collection: &str,
+    name: &str,
+) -> StatusCode {
+    service
+        .dispatch(&HttpContext::new(
+            "DELETE",
+            &format!("/api/v1/{collection}/{name}"),
+            Some("namespace=owned-all"),
+            None,
+            &HeaderMap::new(),
+        ))
+        .await
+        .status()
 }
 
 async fn assert_foreign_namespace_conflicts(

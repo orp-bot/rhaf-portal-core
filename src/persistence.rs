@@ -1,3 +1,5 @@
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -39,10 +41,16 @@ impl BootstrapPersistence {
         for filename in ["registry.json", "audit-events.json"] {
             let staged = self.staging.path().join(filename);
             if staged.is_file() {
-                std::fs::rename(staged, self.directory.join(filename))
+                fs::rename(staged, self.directory.join(filename))
                     .context("cannot publish bootstrap persistence")?;
             }
         }
+        File::open(&self.directory)
+            .and_then(|directory| directory.sync_all())
+            .context("cannot sync bootstrap persistence directory")?;
+        File::open(self.staging.path())
+            .and_then(|directory| directory.sync_all())
+            .context("cannot sync bootstrap staging directory")?;
         *active = true;
         Ok(())
     }
@@ -93,7 +101,15 @@ impl PersistenceBackend for BootstrapPersistence {
         let active = self.active.lock().map_err(|_| {
             PersistenceError::Coordination("bootstrap persistence lock failed".to_owned())
         })?;
-        FilePersistence::new(self.destination(*active).join("registry.json")).save(snapshot)
+        let directory = self.destination(*active);
+        let temporary = directory.join("registry.json.tmp");
+        let content = serde_json::to_vec_pretty(snapshot)?;
+        let mut file = File::create(&temporary)?;
+        file.write_all(&content)?;
+        file.sync_all()?;
+        fs::rename(temporary, directory.join("registry.json"))?;
+        File::open(directory)?.sync_all()?;
+        Ok(())
     }
 }
 
@@ -174,6 +190,26 @@ mod tests {
         std::fs::remove_file(directory.path().join("registry.json"))?;
         PersistenceBackend::save(persistence.as_ref(), &RegistrySnapshot::default())?;
         assert!(directory.path().join("registry.json").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_registry_save_preserves_snapshot_until_retry() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let persistence = BootstrapPersistence::new(directory.path())?;
+        let registry = RuntimeRegistry::new();
+        persistence.activate(&registry)?;
+        let path = directory.path().join("registry.json");
+        std::fs::write(&path, "{ }\n")?;
+        let temporary = directory.path().join("registry.json.tmp");
+        std::fs::create_dir(&temporary)?;
+        let snapshot = RegistrySnapshot::default();
+        assert!(PersistenceBackend::save(&persistence, &snapshot).is_err());
+        assert_eq!(std::fs::read_to_string(&path)?, "{ }\n");
+        std::fs::remove_dir(&temporary)?;
+        PersistenceBackend::save(&persistence, &snapshot)?;
+        assert!(PersistenceBackend::load(&persistence)?.forwards.is_empty());
+        assert!(!temporary.exists());
         Ok(())
     }
 }

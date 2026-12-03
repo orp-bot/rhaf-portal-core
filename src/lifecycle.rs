@@ -407,6 +407,23 @@ pub fn reservation_base(namespace: &NamespaceEntry) -> Option<&str> {
     label(&namespace.labels, BASE)
 }
 
+/// True when the namespace belongs to a registration with a deletion marker.
+pub fn namespace_is_deleting(registry: &RuntimeRegistry, name: &str) -> bool {
+    let Some(namespace) = registry.get_namespace(name) else {
+        return false;
+    };
+    reservation_owner(&namespace)
+        .and_then(|owner| Registration::from_labels(owner, &namespace.labels))
+        .is_some_and(|registration| {
+            (name == registration.conventional_namespace()
+                || name == registration.progressive_namespace())
+                && !namespace.is_virtual()
+                && registration
+                    .owned_namespace(registry, &registration.conventional_namespace())
+                    .is_ok_and(|marker| label(&marker.labels, STATE) == Some(DELETING))
+        })
+}
+
 fn namespace_is_occupied(registry: &RuntimeRegistry, name: &str) -> bool {
     registry.get_namespace(name).is_some() || namespace_has_contents(registry, name)
 }
