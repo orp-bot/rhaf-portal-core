@@ -1,3 +1,4 @@
+mod delete;
 mod write;
 
 pub use write::{WriteError, WriteMode, WriteOutcome};
@@ -22,12 +23,31 @@ const ID: &str = "rhaf.lifecycle/registration-id";
 const STATE: &str = "rhaf.lifecycle/state";
 const REGISTERING: &str = "registering";
 const ACTIVE: &str = "active";
+const DELETING: &str = "deleting";
 const FAILED: &str = "failedRegistrationCleanup";
 
 #[derive(Clone)]
 pub struct Lifecycle {
     registry: RuntimeRegistry,
-    commit_lock: Arc<Mutex<()>>,
+    commit_lock: Arc<Mutex<Reservations>>,
+}
+
+#[derive(Default)]
+pub struct Reservations {
+    deletions: HashMap<String, delete::PendingDeletion>,
+}
+
+impl Reservations {
+    pub fn protects_forward(&self, registry: &RuntimeRegistry, name: &str) -> bool {
+        self.deletions.contains_key(name) || protects_forward(registry, name)
+    }
+
+    pub fn protects_namespace(&self, registry: &RuntimeRegistry, name: &str) -> bool {
+        self.deletions.values().any(|deletion| {
+            deletion.view.conventional_namespace == name
+                || deletion.view.progressive_namespace == name
+        }) || protects_namespace(registry, name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +75,7 @@ impl Lifecycle {
     pub fn new(registry: RuntimeRegistry) -> Self {
         Self {
             registry,
-            commit_lock: Arc::new(Mutex::new(())),
+            commit_lock: Arc::new(Mutex::new(Reservations::default())),
         }
     }
 
@@ -65,7 +85,7 @@ impl Lifecycle {
         action(&self.registry)
     }
 
-    pub async fn commit_guard(&self) -> MutexGuard<'_, ()> {
+    pub async fn commit_guard(&self) -> MutexGuard<'_, Reservations> {
         self.commit_lock.lock().await
     }
 
@@ -86,8 +106,16 @@ impl Lifecycle {
             base: base.to_owned(),
             id: Uuid::new_v4().to_string(),
         };
-        self.commit(|registry| registration.reserve(registry))
-            .await?;
+        let guard = self.commit_guard().await;
+        if guard.deletions.contains_key(forward)
+            || guard
+                .deletions
+                .values()
+                .any(|deletion| deletion.view.namespace_base == base)
+        {
+            return Err(LifecycleError::Conflict);
+        }
+        registration.reserve(self.registry())?;
         Ok(registration)
     }
 
@@ -151,12 +179,22 @@ impl Registration {
         Ok(())
     }
 
-    pub fn views(registry: &RuntimeRegistry) -> Result<Vec<Forward>, LifecycleError> {
+    fn views(
+        registry: &RuntimeRegistry,
+        reservations: &Reservations,
+    ) -> Result<Vec<Forward>, LifecycleError> {
         let namespaces = registry.list_namespaces();
-        let names: BTreeSet<_> = namespaces.iter().filter_map(reservation_owner).collect();
+        let names: BTreeSet<_> = namespaces
+            .iter()
+            .filter_map(reservation_owner)
+            .chain(reservations.deletions.keys().map(String::as_str))
+            .collect();
         names
             .into_iter()
             .map(|name| {
+                if let Some(deletion) = reservations.deletions.get(name) {
+                    return Ok(deletion.view.clone());
+                }
                 Self::lookup(registry, name)?
                     .ok_or(LifecycleError::Conflict)?
                     .view(registry)
@@ -165,20 +203,24 @@ impl Registration {
     }
 
     pub fn view(&self, registry: &RuntimeRegistry) -> Result<Forward, LifecycleError> {
-        let [conventional, progressive] = self.owned_namespaces(registry)?;
+        let conventional = self.owned_namespace(registry, &self.conventional_namespace())?;
         let state = match label(&conventional.labels, STATE) {
             Some(ACTIVE) => LifecycleState::Active,
             Some(REGISTERING) => LifecycleState::Registering,
             Some(FAILED) => LifecycleState::FailedRegistrationCleanup,
-            Some("deleting") => LifecycleState::Deleting,
+            Some(DELETING) => LifecycleState::Deleting,
             _ => return Err(LifecycleError::Conflict),
         };
+        let progressive_namespace = self.progressive_namespace();
+        if !matches!(state, LifecycleState::Deleting) {
+            self.owned_namespace(registry, &progressive_namespace)?;
+        }
         let mut view = Forward {
             name: self.forward.clone(),
             address: String::new(),
             namespace_base: self.base.clone(),
             conventional_namespace: conventional.name,
-            progressive_namespace: progressive.name,
+            progressive_namespace,
             registration_id: self.id.clone(),
             labels: Default::default(),
             credential_bindings: CredentialBindings::default(),
@@ -268,7 +310,14 @@ impl Registration {
         };
         let registration =
             Self::from_labels(forward, &namespace.labels).ok_or(LifecycleError::Conflict)?;
-        registration.owned_namespaces(registry)?;
+        let conventional =
+            registration.owned_namespace(registry, &registration.conventional_namespace())?;
+        let progressive = registration.progressive_namespace();
+        if label(&conventional.labels, STATE) != Some(DELETING)
+            || registry.get_namespace(&progressive).is_some()
+        {
+            registration.owned_namespace(registry, &progressive)?;
+        }
         if registry.get_forward(forward).is_some_and(|current| {
             !registration.labels_match(&current.labels)
                 || current.namespace.as_deref()
@@ -298,18 +347,25 @@ impl Registration {
         &self,
         registry: &RuntimeRegistry,
     ) -> Result<[NamespaceEntry; 2], LifecycleError> {
-        let names = [self.conventional_namespace(), self.progressive_namespace()];
-        let get_owned = |name| {
-            registry
-                .get_namespace(name)
-                .filter(|namespace| {
-                    !namespace.is_virtual()
-                        && reservation_owner(namespace) == Some(self.forward.as_str())
-                        && self.labels_match(&namespace.labels)
-                })
-                .ok_or(LifecycleError::Conflict)
-        };
-        Ok([get_owned(&names[0])?, get_owned(&names[1])?])
+        Ok([
+            self.owned_namespace(registry, &self.conventional_namespace())?,
+            self.owned_namespace(registry, &self.progressive_namespace())?,
+        ])
+    }
+
+    fn owned_namespace(
+        &self,
+        registry: &RuntimeRegistry,
+        name: &str,
+    ) -> Result<NamespaceEntry, LifecycleError> {
+        registry
+            .get_namespace(name)
+            .filter(|namespace| {
+                !namespace.is_virtual()
+                    && reservation_owner(namespace) == Some(self.forward.as_str())
+                    && self.labels_match(&namespace.labels)
+            })
+            .ok_or(LifecycleError::Conflict)
     }
 }
 
@@ -352,11 +408,14 @@ pub fn reservation_base(namespace: &NamespaceEntry) -> Option<&str> {
 }
 
 fn namespace_is_occupied(registry: &RuntimeRegistry, name: &str) -> bool {
-    registry.get_namespace(name).is_some()
-        || registry
-            .list_tools()
-            .iter()
-            .any(|entry| entry.namespace.as_deref() == Some(name))
+    registry.get_namespace(name).is_some() || namespace_has_contents(registry, name)
+}
+
+fn namespace_has_contents(registry: &RuntimeRegistry, name: &str) -> bool {
+    registry
+        .list_tools()
+        .iter()
+        .any(|entry| entry.namespace.as_deref() == Some(name))
         || registry
             .list_resources()
             .iter()

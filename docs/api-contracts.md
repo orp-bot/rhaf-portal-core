@@ -77,6 +77,12 @@ A 404 response means confirmed absence. Persistence failures and timeouts must
 not report completed deletion or release the reserved base. Failed replacement
 discovery returns 502 and preserves the previous registration.
 
+Core persists the deletion marker before it removes the forward and its
+discovered capabilities. Core removes the conventional namespace last.
+If unrelated records or references prevent namespace removal, deletion stays
+pending. Repeat DELETE to resume cleanup or confirm completion after a
+storage error. Configured credential binding definitions remain in place.
+
 Schema constraints describe required handler validation. Serde deserialization
 alone does not enforce string patterns, URL rules, or catalog ID uniqueness.
 The implementation must enforce those constraints before it changes state.

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use http::{Response, StatusCode};
 use percent_encoding::percent_decode_str;
-use rhaf_api::models::{Forward, ForwardRequest};
+use rhaf_api::models::{Forward, ForwardRequest, LifecycleState};
 use rhaf_portal_core::lifecycle::{Lifecycle, LifecycleError, WriteError, WriteMode, WriteOutcome};
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 use wanaku_infra::registry::ForwardPublicationError;
@@ -31,13 +31,10 @@ impl ForwardService {
         };
         let name = name.as_deref();
         match (method, name) {
-            ("GET", None) => {
-                let views = self.lifecycle.list().await;
-                match views {
-                    Ok(views) => json_ok(&serde_json::json!(views)),
-                    Err(error) => lifecycle_error(&error),
-                }
-            }
+            ("GET", None) => match self.lifecycle.list().await {
+                Ok(views) => json_ok(&serde_json::json!(views)),
+                Err(error) => lifecycle_error(&error),
+            },
             ("GET", Some(name)) => match self.lifecycle.read(name).await {
                 Ok(view) => json_ok(&serde_json::json!(view)),
                 Err(error) => write_error(&error),
@@ -45,9 +42,33 @@ impl ForwardService {
             ("POST", None) | ("PUT", Some(_)) => {
                 self.dispatch_write(body.unwrap_or_default(), name).await
             }
+            ("DELETE", Some(name)) => self.dispatch_delete(name).await,
             _ => json_err(
                 StatusCode::NOT_IMPLEMENTED,
                 "RHAF lifecycle operation is not available",
+            ),
+        }
+    }
+
+    async fn dispatch_delete(&self, name: &str) -> Response<Vec<u8>> {
+        let service = self.clone();
+        let name = name.to_owned();
+        // Finish the current cleanup attempt even if the client disconnects.
+        match tokio::spawn(async move { service.lifecycle.delete(&name, &service.broker).await })
+            .await
+        {
+            Ok(Ok(view)) => {
+                let pending = matches!(view.state, LifecycleState::Deleting);
+                let mut response = json_ok(&serde_json::json!(view));
+                if pending {
+                    *response.status_mut() = StatusCode::ACCEPTED;
+                }
+                response
+            }
+            Ok(Err(error)) => write_error(&error),
+            Err(_) => json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "forward deletion interrupted",
             ),
         }
     }
@@ -188,3 +209,5 @@ mod tests {
         Ok(())
     }
 }
+#[cfg(test)]
+mod delete_tests;
