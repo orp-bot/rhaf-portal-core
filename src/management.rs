@@ -11,9 +11,7 @@ use http::{Response, StatusCode};
 use pingora_core::apps::http_app::ServeHttp;
 use pingora_core::protocols::http::ServerSession;
 use rhaf_api::models::Catalog;
-use rhaf_portal_core::lifecycle::{
-    Lifecycle, is_lifecycle_label, protects_forward, protects_namespace,
-};
+use rhaf_portal_core::lifecycle::{Lifecycle, Reservations, is_lifecycle_label};
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_server::management::WanakuManagementService;
@@ -113,8 +111,12 @@ impl ManagementService {
         }
 
         // Serialize raw writes and forward discovery with lifecycle reservations.
-        let _commit = self.forwards.lifecycle.commit_guard().await;
-        if raw_lifecycle_conflict(self.forwards.lifecycle.registry(), ctx) {
+        let commit = self.forwards.lifecycle.commit_guard().await;
+        let reservation = RawReservations {
+            registry: self.forwards.lifecycle.registry(),
+            pending: &commit,
+        };
+        if raw_lifecycle_conflict(&reservation, ctx) {
             return json_err(
                 StatusCode::CONFLICT,
                 "record is reserved by the RHAF lifecycle",
@@ -146,7 +148,22 @@ fn uses_lifecycle_guard(ctx: &HttpContext<'_>) -> bool {
         })
 }
 
-fn raw_lifecycle_conflict(registry: &RuntimeRegistry, ctx: &HttpContext<'_>) -> bool {
+struct RawReservations<'a> {
+    registry: &'a RuntimeRegistry,
+    pending: &'a Reservations,
+}
+
+impl RawReservations<'_> {
+    fn protects_forward(&self, name: &str) -> bool {
+        self.pending.protects_forward(self.registry, name)
+    }
+
+    fn protects_namespace(&self, name: &str) -> bool {
+        self.pending.protects_namespace(self.registry, name)
+    }
+}
+
+fn raw_lifecycle_conflict(registry: &RawReservations<'_>, ctx: &HttpContext<'_>) -> bool {
     let body = ctx.body.unwrap_or_default();
     if capability_write_conflicts(registry, ctx, body) {
         return true;
@@ -163,7 +180,7 @@ fn raw_lifecycle_conflict(registry: &RuntimeRegistry, ctx: &HttpContext<'_>) -> 
             .filter(|name| !name.is_empty())
             .is_some_and(|name| namespace_write_conflicts(registry, body, Some(name))),
         ("DELETE", path) if path.starts_with("/api/v1/namespaces/") => {
-            protects_namespace(registry, &path["/api/v1/namespaces/".len()..])
+            registry.protects_namespace(&path["/api/v1/namespaces/".len()..])
         }
         ("POST", path) => path
             .strip_suffix("/refreshes")
@@ -173,51 +190,46 @@ fn raw_lifecycle_conflict(registry: &RuntimeRegistry, ctx: &HttpContext<'_>) -> 
     }
 }
 
-fn forward_write_conflicts(registry: &RuntimeRegistry, body: &str) -> bool {
+fn forward_write_conflicts(registry: &RawReservations<'_>, body: &str) -> bool {
     serde_json::from_str::<ForwardEntry>(body).is_ok_and(|forward| {
         forward.labels.keys().any(|key| is_lifecycle_label(key))
             || forward_target_conflicts(registry, &forward.name)
-            || protects_namespace(
-                registry,
-                forward.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
-            )
+            || registry
+                .protects_namespace(forward.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE))
     })
 }
 
-fn forward_path_conflicts(registry: &RuntimeRegistry, path: &str) -> bool {
+fn forward_path_conflicts(registry: &RawReservations<'_>, path: &str) -> bool {
     path.strip_prefix("/api/v1/forwards/").is_some_and(|name| {
         !name.is_empty() && !name.contains('/') && forward_target_conflicts(registry, name)
     })
 }
 
 fn namespace_write_conflicts(
-    registry: &RuntimeRegistry,
+    registry: &RawReservations<'_>,
     body: &str,
     path_name: Option<&str>,
 ) -> bool {
     serde_json::from_str::<NamespaceEntry>(body).is_ok_and(|namespace| {
         namespace.labels.keys().any(|key| is_lifecycle_label(key))
-            || protects_namespace(registry, path_name.unwrap_or(&namespace.name))
+            || registry.protects_namespace(path_name.unwrap_or(&namespace.name))
             || namespace
                 .members
                 .iter()
                 .flatten()
-                .any(|member| protects_namespace(registry, member))
+                .any(|member| registry.protects_namespace(member))
     })
 }
 
-fn forward_target_conflicts(registry: &RuntimeRegistry, name: &str) -> bool {
-    protects_forward(registry, name)
-        || registry.get_forward(name).is_some_and(|forward| {
-            protects_namespace(
-                registry,
-                forward.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
-            )
+fn forward_target_conflicts(registry: &RawReservations<'_>, name: &str) -> bool {
+    registry.protects_forward(name)
+        || registry.registry.get_forward(name).is_some_and(|forward| {
+            registry.protects_namespace(forward.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE))
         })
 }
 
 fn capability_write_conflicts(
-    registry: &RuntimeRegistry,
+    registry: &RawReservations<'_>,
     ctx: &HttpContext<'_>,
     body: &str,
 ) -> bool {
@@ -235,16 +247,16 @@ fn capability_write_conflicts(
             let namespace = form_urlencoded::parse(ctx.query.unwrap_or_default().as_bytes())
                 .find(|(key, _)| key == "namespace")
                 .map_or_else(|| DEFAULT_NAMESPACE.into(), |(_, value)| value);
-            protects_namespace(registry, &namespace)
+            registry.protects_namespace(&namespace)
         }
         ("agents", "POST", "") if ctx.path == "/api/v1/agents" => {
             serde_json::from_str::<AgentEntry>(body)
-                .is_ok_and(|agent| protects_namespace(registry, &agent.namespace))
+                .is_ok_and(|agent| registry.protects_namespace(&agent.namespace))
         }
         ("agents", "PUT" | "DELETE", child) | ("tool-handlers", "DELETE", child) => child
             .split_once('/')
             .filter(|(ns, name)| !ns.is_empty() && !name.is_empty() && !name.contains('/'))
-            .is_some_and(|(ns, _)| protects_namespace(registry, ns)),
+            .is_some_and(|(ns, _)| registry.protects_namespace(ns)),
         ("tool-handlers", "PUT", "") => handler_snapshot_conflicts(registry, body),
         _ => false,
     }
@@ -261,7 +273,7 @@ fn capability_item_mutation(method: &str, child: &str) -> bool {
     }
 }
 
-fn handler_snapshot_conflicts(registry: &RuntimeRegistry, body: &str) -> bool {
+fn handler_snapshot_conflicts(registry: &RawReservations<'_>, body: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct HandlerTarget {
         tool: ToolEntry,
@@ -269,13 +281,11 @@ fn handler_snapshot_conflicts(registry: &RuntimeRegistry, body: &str) -> bool {
 
     serde_json::from_str::<Vec<HandlerTarget>>(body).is_ok_and(|targets| {
         let is_managed = |tool: &ToolEntry| {
-            protects_namespace(
-                registry,
-                tool.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
-            )
+            registry.protects_namespace(tool.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE))
         };
         targets.iter().any(|target| is_managed(&target.tool))
             || registry
+                .registry
                 .list_tools()
                 .iter()
                 .any(|tool| tool.type_ == "wasm" && is_managed(tool))
@@ -372,7 +382,10 @@ mod tests {
     use wanaku_types::feature::HttpContext;
 
     pub(super) fn service() -> ManagementService {
-        let registry = RuntimeRegistry::new();
+        service_with_registry(RuntimeRegistry::new())
+    }
+
+    pub(super) fn service_with_registry(registry: RuntimeRegistry) -> ManagementService {
         let broker = Arc::new(CredentialBroker::new(ResolverRegistry::new()));
         ManagementService::new(
             WanakuManagementService::new(registry.clone(), Arc::clone(&broker), None, Vec::new()),
@@ -459,7 +472,7 @@ mod tests {
             ("POST", "/api/rhaf/v1/forwards", 400, None),
             ("GET", "/api/rhaf/v1/forwards/registered", 404, None),
             ("PUT", "/api/rhaf/v1/forwards/registered", 400, None),
-            ("DELETE", "/api/rhaf/v1/forwards/registered", 501, None),
+            ("DELETE", "/api/rhaf/v1/forwards/registered", 404, None),
             ("GET", "/api/rhaf/v1/unknown", 404, None),
             ("DELETE", "/api/rhaf/v1/forwards", 405, Some("GET, POST")),
             (

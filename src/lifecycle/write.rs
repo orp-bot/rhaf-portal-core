@@ -29,15 +29,18 @@ pub enum WriteOutcome {
 
 impl Lifecycle {
     pub async fn list(&self) -> Result<Vec<Forward>, LifecycleError> {
-        self.commit(Registration::views).await
+        let guard = self.commit_guard().await;
+        Registration::views(self.registry(), &guard)
     }
 
     pub async fn read(&self, name: &str) -> Result<Forward, WriteError> {
-        self.commit(|registry| {
-            let registration = Registration::lookup(registry, name)?.ok_or(WriteError::Missing)?;
-            Ok(registration.view(registry)?)
-        })
-        .await
+        let guard = self.commit_guard().await;
+        if let Some(deletion) = guard.deletions.get(name) {
+            return Ok(deletion.view.clone());
+        }
+        let registration =
+            Registration::lookup(self.registry(), name)?.ok_or(WriteError::Missing)?;
+        Ok(registration.view(self.registry())?)
     }
 
     pub async fn write(
@@ -66,7 +69,10 @@ impl Lifecycle {
     ) -> Result<(Registration, ForwardDiscoveryRequest), WriteError> {
         let (base, candidate) = discovery_target(request);
         if mode == WriteMode::Replace {
-            let _commit = self.commit_guard().await;
+            let guard = self.commit_guard().await;
+            if guard.deletions.contains_key(&candidate.name) {
+                return Err(LifecycleError::Conflict.into());
+            }
             return begin_replacement(self.registry(), &base, candidate);
         }
         let registration = self.reserve(&candidate.name, &base).await?;
@@ -203,7 +209,7 @@ fn valid_address(address: &str) -> bool {
         && NormalizedOrigin::from_address(address).is_ok()
 }
 
-async fn wait_for_persistence(registry: RuntimeRegistry) -> Result<(), WriteError> {
+pub(super) async fn wait_for_persistence(registry: RuntimeRegistry) -> Result<(), WriteError> {
     match tokio::task::spawn_blocking(move || registry.flush_persistence(PERSISTENCE_TIMEOUT)).await
     {
         Ok(Ok(())) => Ok(()),
