@@ -209,11 +209,15 @@ Install the WebAssembly target and build the guest component.
 ```bash
 rustup target add wasm32-wasip2
 cargo build --locked --release --target wasm32-wasip2 -p rhaf-progressive
+cargo precompile-progressive target/wasm32-wasip2/release/rhaf_progressive.wasm
 ```
 
 The build writes `target/wasm32-wasip2/release/rhaf_progressive.wasm`.
-The PR build uploads the same artifact. Wanaku loads this portable component
-and compiles it for the host. The guest uses Wanaku's
+The precompile command writes `rhaf_progressive.cwasm` next to the portable
+component. It verifies that the pinned Wasmtime engine can deserialize the
+compiled component. The PR build uploads both artifacts. The native artifact
+depends on the build host's platform, CPU features, and engine configuration.
+Use the portable `.wasm` with the pinned Wanaku handler loader. The guest uses Wanaku's
 `wanaku:tool-handler@1.0.0` interface from the pinned Wanaku revision.
 
 - `search` matches literal, case-insensitive substrings in original names and
@@ -228,11 +232,18 @@ and compiles it for the host. The guest uses Wanaku's
   or host error.
 
 The guest places search and describe results in MCP `structuredContent`.
-The host attachment passes the public arguments as `input` in a private
-request object. It sets `searchMaximum` from `search.max_results` and uses that
-same value when it calls `rhaf_progressive::search_schema`. The guest uses
-`50` if the host omits `searchMaximum`. The host authorizes access to the
-matching `<base>-all` namespace for the `<base>-progressive` handler.
+Generate Wanaku handler definitions from the RHAF settings.
+
+```bash
+cargo run --locked -- --rhaf-config rhaf.yaml progressive-bindings \
+  --base example --component target/wasm32-wasip2/release/rhaf_progressive.wasm
+```
+
+The command prints the three definitions as a JSON array. Wanaku validates
+and passes the public arguments unchanged. The search binding grants the
+guest read access to its own definition so the guest can use the same
+maximum as the registered input schema. The definitions also grant access
+to the paired conventional namespace. The host enforces caller scope.
 Runtime attachment and scoped host authorization are tracked in issues #19
 and #20.
 
