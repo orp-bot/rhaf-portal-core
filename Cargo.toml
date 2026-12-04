@@ -56,6 +56,7 @@ wanaku-feature-audit = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01
 wanaku-feature-evaluator = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
 
 [dev-dependencies]
+wanaku-feature-tool-handler = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
 nix = { version = "0.32", default-features = false, features = ["signal", "process", "fs"] }
 toml = "1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }

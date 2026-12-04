@@ -2,8 +2,9 @@
 
 use std::num::NonZeroU64;
 
+use num_traits::ToPrimitive;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Number, Value, json};
 use unicase::UniCase;
 
 #[cfg(target_arch = "wasm32")]
@@ -80,14 +81,31 @@ struct Search {
     query: String,
     #[serde(default, deserialize_with = "deserialize_limit")]
     limit: Option<NonZeroU64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_integer")]
     offset: u64,
 }
 
 fn deserialize_limit<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<NonZeroU64>, D::Error> {
-    NonZeroU64::deserialize(deserializer).map(Some)
+    NonZeroU64::new(deserialize_integer(deserializer)?)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("limit must be positive"))
+}
+
+fn deserialize_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let number = Number::deserialize(deserializer)?;
+    number
+        .as_u64()
+        .or_else(|| {
+            let value = number.as_f64()?;
+            if value.fract() == 0.0 {
+                value.to_u64()
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| serde::de::Error::custom("expected an unsigned integer"))
 }
 
 #[derive(Deserialize)]

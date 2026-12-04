@@ -4635,6 +4635,7 @@ dependencies = [
  "uuid",
  "wanaku-feature-audit",
  "wanaku-feature-evaluator",
+ "wanaku-feature-tool-handler",
  "wanaku-infra",
  "wanaku-server",
  "wanaku-types",
@@ -4645,6 +4646,7 @@ dependencies = [
 name = "rhaf-progressive"
 version = "0.1.0-dev"
 dependencies = [
+ "num-traits",
  "serde",
  "serde_json",
  "unicase",
@@ -7489,6 +7491,7 @@ dependencies = [
  "clap",
  "serde_json",
  "toml",
+ "wasmtime",
 ]
 
 [[package]]
