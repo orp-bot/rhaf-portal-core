@@ -111,11 +111,12 @@ Pass `--rhaf-config PATH` to load RHAF settings from a separate YAML file:
 
 ```yaml
 search:
-  max_results: 20
+  max_results: 50
 ```
 
-`search.max_results` must be a positive integer. The default is `20`. This
-setting reserves the result limit for the progressive search implementation.
+`search.max_results` must be a positive 64-bit unsigned integer. The default
+is `50`. The progressive search schema uses this value as its maximum.
+The default page size is the smaller of `10` and this value.
 Core rejects unsupported RHAF keys. Do not put RHAF keys in the Wanaku file.
 
 Set `catalog.path` in the RHAF settings file to serve a product catalog.
@@ -200,6 +201,40 @@ list tools, and call tools independently. Initialize clients again after a
 restart. The integration check verifies this behavior against the pinned
 runtime. This runtime does not add a WASM tool host, full lifecycle concurrency,
 or healthy-forward catalog refresh.
+
+## Build the progressive tool component
+
+Install the WebAssembly target and build the guest component.
+
+```bash
+rustup target add wasm32-wasip2
+cargo build --locked --release --target wasm32-wasip2 -p rhaf-progressive
+```
+
+The build writes `target/wasm32-wasip2/release/rhaf_progressive.wasm`.
+The PR build uploads the same artifact. Wanaku loads this portable component
+and compiles it for the host. The guest uses Wanaku's
+`wanaku:tool-handler@1.0.0` interface from the pinned Wanaku revision.
+
+- `search` matches literal, case-insensitive substrings in original names and
+  descriptions. It sorts by original name, then applies the offset and limit.
+  Omit the query to match all enabled tools in the conventional namespace.
+  The offset defaults to zero. The guest rejects limits outside the schema.
+  The result includes `tools`, `total`, `limit`, `offset`, and `hasMore`.
+- `describe` accepts an exact, case-sensitive original `name` and returns the
+  complete definition supplied by the host.
+- `invoke` accepts the exact original `name` and an `arguments` object. The
+  guest sends one call through the host and returns its complete MCP result
+  or host error.
+
+The guest places search and describe results in MCP `structuredContent`.
+The host attachment passes the public arguments as `input` in a private
+request object. It sets `searchMaximum` from `search.max_results` and uses that
+same value when it calls `rhaf_progressive::search_schema`. The guest uses
+`50` if the host omits `searchMaximum`. The host authorizes access to the
+matching `<base>-all` namespace for the `<base>-progressive` handler.
+Runtime attachment and scoped host authorization are tracked in issues #19
+and #20.
 
 ## Verify real MCP forwarding
 
