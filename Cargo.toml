@@ -36,7 +36,7 @@ percent-encoding = "2"
 rhaf-api = { path = "crates/rhaf-api" }
 rhaf-progressive = { path = "crates/rhaf-progressive" }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
-rmcp = { version = "3.10.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
+rmcp = { version = "3.11.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 pingora-core = { version = "0.11.0", package = "quixotic-plecostomus-core" }
@@ -51,14 +51,14 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 # All Wanaku crates use the same pinned revision. The admin UI is disabled.
-wanaku-server = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2", default-features = false }
-wanaku-infra = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
-wanaku-types = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
-wanaku-feature-audit = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
-wanaku-feature-evaluator = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
+wanaku-server = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622", default-features = false }
+wanaku-infra = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
+wanaku-types = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
+wanaku-feature-audit = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
+wanaku-feature-evaluator = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
 
 [dev-dependencies]
-wanaku-feature-tool-handler = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
+wanaku-feature-tool-handler = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
 nix = { version = "0.32", default-features = false, features = ["signal", "process", "fs"] }
 toml = "1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
