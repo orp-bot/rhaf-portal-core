@@ -224,6 +224,7 @@ Use the portable `.wasm` with the pinned Wanaku handler loader. The guest uses W
   descriptions. It sorts by original name, then applies the offset and limit.
   Omit the query to match all enabled tools in the conventional namespace.
   The offset defaults to zero. The guest rejects limits outside the schema.
+  Whole numbers can use integer, decimal, or exponent notation.
   The result includes `tools`, `total`, `limit`, `offset`, and `hasMore`.
 - `describe` accepts an exact, case-sensitive original `name` and returns the
   complete definition supplied by the host.

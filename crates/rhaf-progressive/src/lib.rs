@@ -2,7 +2,6 @@
 
 use std::num::NonZeroU64;
 
-use num_traits::ToPrimitive;
 use serde::Deserialize;
 use serde_json::{Map, Number, Value, json};
 use unicase::UniCase;
@@ -97,15 +96,36 @@ fn deserialize_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
     let number = Number::deserialize(deserializer)?;
     number
         .as_u64()
-        .or_else(|| {
-            let value = number.as_f64()?;
-            if value.fract() == 0.0 {
-                value.to_u64()
-            } else {
-                None
-            }
-        })
+        .or_else(|| exact_unsigned_integer(number.as_str()))
         .ok_or_else(|| serde::de::Error::custom("expected an unsigned integer"))
+}
+
+// The input is a validated JSON number. After removing trailing zero digits,
+// a negative decimal shift necessarily leaves a nonzero fractional part.
+fn exact_unsigned_integer(number: &str) -> Option<u64> {
+    let (mantissa, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let negative = mantissa.starts_with('-');
+    let magnitude = mantissa.strip_prefix('-').unwrap_or(mantissa);
+    let (whole, fractional) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    let digits = format!("{whole}{fractional}");
+    let without_trailing_zeros = digits.trim_end_matches('0');
+    if without_trailing_zeros.is_empty() {
+        return Some(0);
+    }
+    if negative {
+        return None;
+    }
+    let zeros = i64::try_from(digits.len() - without_trailing_zeros.len()).ok()?;
+    let fractional_len = i64::try_from(fractional.len()).ok()?;
+    let shift = exponent
+        .parse::<i64>()
+        .ok()?
+        .checked_add(zeros - fractional_len)?;
+    let coefficient = without_trailing_zeros
+        .trim_start_matches('0')
+        .parse::<u64>()
+        .ok()?;
+    coefficient.checked_mul(10_u64.checked_pow(u32::try_from(shift).ok()?)?)
 }
 
 #[derive(Deserialize)]

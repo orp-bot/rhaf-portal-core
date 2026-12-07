@@ -122,11 +122,42 @@ async fn check_search(state: &HandlerState, client: &Arc<Catalog>) -> Result<()>
     Ok(())
 }
 
+async fn check_exact_pagination(state: &HandlerState, client: &Arc<Catalog>) -> Result<()> {
+    let target = target(state, "search")?;
+    for offset in [
+        "18446744073709551615",
+        "18446744073709551615.0",
+        "184467440737095516150e-1",
+    ] {
+        let arguments = serde_json::from_str(&format!(r#"{{"offset":{offset}}}"#))?;
+        let result = state
+            .call(target.clone(), arguments, client.clone())
+            .await?;
+        let returned_offset = &result["structuredContent"]["offset"];
+        assert_eq!(returned_offset.as_u64(), Some(u64::MAX));
+    }
+    for raw in [
+        r#"{"offset":1.0000000000000000001}"#,
+        r#"{"offset":18446744073709551614.99}"#,
+        r#"{"offset":18446744073709551616.0}"#,
+        r#"{"limit":1.99999999999999999999}"#,
+    ] {
+        let arguments = serde_json::from_str(raw)?;
+        let result = state.call(target.clone(), arguments, client.clone()).await;
+        assert!(
+            matches!(result, Err(error) if error.kind == HostErrorKind::InvalidArguments),
+            "{raw}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires a built wasm32-wasip2 component"]
 async fn configured_wanaku_host_forwards_public_arguments() -> Result<()> {
     let (state, client) = configured_host()?;
     check_search(&state, &client).await?;
+    check_exact_pagination(&state, &client).await?;
     let describe = state
         .call(
             target(&state, "describe")?,

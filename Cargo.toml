@@ -30,6 +30,8 @@ async-trait = "0.1.92"
 clap.workspace = true
 form_urlencoded = "1"
 http = "1"
+# Enable exact numeric schema validation in the pinned Wanaku handler.
+jsonschema = { version = "0.61", default-features = false, features = ["arbitrary-precision"] }
 percent-encoding = "2"
 rhaf-api = { path = "crates/rhaf-api" }
 rhaf-progressive = { path = "crates/rhaf-progressive" }

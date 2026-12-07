@@ -194,3 +194,23 @@ fn invoke_preserves_host_error_without_replay() {
         assert_eq!(host.calls.borrow().len(), 1);
     }
 }
+
+#[test]
+fn pagination_integers_are_exact() {
+    use super::exact_unsigned_integer;
+
+    for (number, expected) in [
+        ("18446744073709551615.0", Some(u64::MAX)),
+        ("184467440737095516150e-1", Some(u64::MAX)),
+        ("1.0000000000000000001", None),
+        ("1.99999999999999999999", None),
+        ("18446744073709551616.0", None),
+        ("0.00100e3", Some(1)),
+        ("10e-2", None),
+        ("-1.0", None),
+        ("-0e999999999999999999999", Some(0)),
+        ("1e999999999999999999999", None),
+    ] {
+        assert_eq!(exact_unsigned_integer(number), expected, "{number}");
+    }
+}

@@ -2386,8 +2386,10 @@ dependencies = [
  "fraction",
  "getrandom 0.3.4",
  "itoa",
+ "jsonschema-macros",
  "jsonschema-regex",
  "jsonschema-value",
+ "num-bigint 0.4.8",
  "num-cmp",
  "num-traits",
  "percent-encoding",
@@ -2398,6 +2400,35 @@ dependencies = [
  "strum 0.28.0",
  "unicode-general-category",
  "uuid-simd",
+]
+
+[[package]]
+name = "jsonschema-macros"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3467cc02f0e5de53d77834726a4744c61bdd239336ae49902ff0cbf1842d930"
+dependencies = [
+ "jsonschema-macros-core",
+ "proc-macro2",
+]
+
+[[package]]
+name = "jsonschema-macros-core"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75afa4b5e6986cc221f5339d7d6149360f0bf8e65bcb23617dc0f92900b576d2"
+dependencies = [
+ "fancy-regex",
+ "indexmap 2.14.2",
+ "jsonschema-regex",
+ "percent-encoding",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "referencing",
+ "regex",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2420,6 +2451,7 @@ dependencies = [
  "fraction",
  "getrandom 0.3.4",
  "memchr",
+ "num-bigint 0.4.8",
  "num-cmp",
  "num-traits",
  "serde_json",
@@ -4614,6 +4646,7 @@ dependencies = [
  "clap",
  "form_urlencoded",
  "http",
+ "jsonschema",
  "nix 0.32.0",
  "percent-encoding",
  "praxis-proxy-core",
@@ -4646,7 +4679,6 @@ dependencies = [
 name = "rhaf-progressive"
 version = "0.1.0-dev"
 dependencies = [
- "num-traits",
  "serde",
  "serde_json",
  "unicase",
