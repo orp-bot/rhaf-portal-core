@@ -75,14 +75,18 @@ impl Lifecycle {
             }
             return begin_replacement(self.registry(), &base, candidate);
         }
-        let registration = self.reserve(&candidate.name, &base).await?;
+        let intent = serde_json::to_string(&candidate).map_err(|_| WriteError::Persistence)?;
+        let registration = self
+            .reserve_with_intent(&candidate.name, &base, Some(intent))
+            .await?;
+        wait_for_persistence(self.registry().clone()).await?;
         let _commit = self.commit_guard().await;
         let discovery = begin_discovery(self.registry(), &registration, candidate, false)?;
         Ok((registration, discovery))
     }
 }
 
-async fn prepare(
+pub(super) async fn prepare(
     broker: &CredentialBroker,
     audit_sink: Option<&dyn CredentialAuditSink>,
     discovery: &ForwardDiscoveryRequest,
@@ -94,7 +98,7 @@ async fn prepare(
     )
 }
 
-fn publish(
+pub(super) fn publish(
     registry: &RuntimeRegistry,
     registration: &Registration,
     request: ForwardDiscoveryRequest,
@@ -157,7 +161,7 @@ fn begin_replacement(
     Ok((registration, discovery))
 }
 
-fn begin_discovery(
+pub(super) fn begin_discovery(
     registry: &RuntimeRegistry,
     registration: &Registration,
     mut candidate: ForwardEntry,
@@ -201,7 +205,7 @@ fn validate_request(request: &ForwardRequest) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn valid_address(address: &str) -> bool {
+pub(super) fn valid_address(address: &str) -> bool {
     let authority = address
         .split_once("://")
         .and_then(|(_, rest)| rest.split(['/', '?', '#']).next());

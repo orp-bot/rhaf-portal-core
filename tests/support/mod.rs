@@ -189,6 +189,7 @@ impl Harness {
                 "forward recovery without replay",
                 "lifecycle replacement preserves identity and commits before the response",
                 "failed lifecycle discovery preserves the prior registration and capabilities",
+                "startup repairs missing progressive reservations and preserves conventional tools on conflict",
             ],
         });
         self.save_json("result.json", &result)?;

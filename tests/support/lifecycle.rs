@@ -5,6 +5,8 @@ use wanaku_types::persistence::RegistrySnapshot;
 
 use super::{Harness, http::Reply};
 
+mod recovery;
+
 const COLLECTION: &str = "/api/rhaf/v1/forwards";
 const ITEM: &str = "/api/rhaf/v1/forwards/managed-fixture";
 
@@ -55,6 +57,11 @@ impl Harness {
         ensure!(replaced["available"] == true);
         self.verify_lifecycle_persistence(replaced)?;
         self.verify_lifecycle_reads(replaced).await
+    }
+
+    fn lifecycle_snapshot(&self) -> Result<RegistrySnapshot> {
+        let bytes = std::fs::read(self.data_dir().join("registry.json"))?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     async fn verify_failed_replacement(&self, request: &Value, original: &Value) -> Result<()> {
@@ -129,22 +136,28 @@ impl Harness {
     }
 
     fn verify_lifecycle_persistence(&self, expected: &Value) -> Result<()> {
-        let bytes = std::fs::read(self.data_dir().join("registry.json"))?;
-        let snapshot: RegistrySnapshot = serde_json::from_slice(&bytes)?;
+        let snapshot = self.lifecycle_snapshot()?;
         let persisted = snapshot
             .forwards
             .iter()
             .find(|entry| entry.name == "managed-fixture")
             .context("forward missing from persistent state")?;
         ensure!(persisted.address == expected["address"]);
+        let id = expected["registrationId"]
+            .as_str()
+            .context("missing registration ID")?;
+        ensure!(
+            persisted
+                .labels
+                .get("rhaf.lifecycle/registration-id")
+                .map(String::as_str)
+                == Some(id)
+        );
         ensure!(
             persisted.labels.get("version").map(String::as_str)
                 == expected["labels"]["version"].as_str()
         );
-        for name in ["managed-all", "managed-progressive"] {
-            ensure!(snapshot.namespaces.iter().any(|entry| entry.name == name));
-        }
-        Ok(())
+        verify_persisted_namespaces(&snapshot, id)
     }
 
     async fn lifecycle_request(
@@ -157,6 +170,26 @@ impl Harness {
             .request(method, &self.management_url(path), body)
             .await
     }
+}
+
+fn verify_persisted_namespaces(snapshot: &RegistrySnapshot, id: &str) -> Result<()> {
+    for name in ["managed-all", "managed-progressive"] {
+        let namespace = snapshot
+            .namespaces
+            .iter()
+            .find(|entry| entry.name == name)
+            .with_context(|| format!("missing persisted namespace {name}"))?;
+        let labels = &namespace.labels;
+        ensure!(
+            labels
+                .get("rhaf.lifecycle/registration-id")
+                .map(String::as_str)
+                == Some(id)
+        );
+        ensure!(labels.get("rhaf.lifecycle/state").map(String::as_str) == Some("active"));
+        ensure!(!labels.contains_key("rhaf.lifecycle/intent"));
+    }
+    Ok(())
 }
 
 fn lifecycle_request(address: &str) -> Value {

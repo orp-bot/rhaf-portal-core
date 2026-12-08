@@ -146,6 +146,10 @@ impl Registration {
         if super::label(&conventional.labels, STATE) != Some(DELETING) {
             return Err(LifecycleError::Conflict);
         }
+        let progressive = self.progressive_namespace();
+        if registry.get_namespace(&progressive).is_some() {
+            self.owned_namespace(registry, &progressive)?;
+        }
         // Wanaku removes the discovered tools, resources and prompts owned by
         // the forward in the same conditional operation.
         let removed = registry.remove_forward_if(&self.forward, |forward| {
@@ -159,7 +163,6 @@ impl Registration {
             ConditionalRemoval::PreconditionFailed => return Err(LifecycleError::Conflict),
             ConditionalRemoval::NotFound => {}
         }
-        let progressive = self.progressive_namespace();
         if !remove_empty_namespace(registry, &progressive)
             || !remove_empty_namespace(registry, &conventional.name)
         {

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use praxis_core::config::Config;
+use rhaf_portal_core::lifecycle::Lifecycle;
 use wanaku_feature_audit::persistence::FileAuditPersistence;
 use wanaku_infra::credentials::CredentialBroker;
 use wanaku_infra::persistence::FilePersistence;
@@ -28,7 +29,7 @@ pub fn assemble_app(
     settings: AppSettings<'_>,
     mut resources: AppResources,
     retained: &RegistrySnapshot,
-) -> Result<App> {
+) -> Result<(App, Vec<ForwardEntry>)> {
     let mut forwards = retained.forwards.clone();
     for forward in &mut forwards {
         forward.is_static = false;
@@ -55,8 +56,8 @@ pub fn assemble_app(
         resources,
     )
     .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
-    register_and_discover(&app, forwards, retained)?;
-    Ok(app)
+    restore_startup_forwards(&app, &forwards, retained)?;
+    Ok((app, forwards))
 }
 
 fn stage_retained_forwards(persistence: &mut AppPersistence) {
@@ -72,7 +73,7 @@ struct DeferredForwardPersistence {
 impl PersistenceBackend for DeferredForwardPersistence {
     fn load(&self) -> Result<RegistrySnapshot, PersistenceError> {
         let mut snapshot = self.backend.load()?;
-        // Core probes every forward after assembly with its own discovery transport.
+        // Restore the forwards after assembly, without starting discovery.
         snapshot.forwards.clear();
         Ok(snapshot)
     }
@@ -143,15 +144,15 @@ fn implicit_forward_namespaces(
         .map_err(Into::into)
 }
 
-fn register_and_discover(
+fn restore_startup_forwards(
     app: &App,
-    forwards: Vec<ForwardEntry>,
+    forwards: &[ForwardEntry],
     retained: &RegistrySnapshot,
 ) -> Result<()> {
     if forwards.is_empty() {
         return Ok(());
     }
-    for forward in &forwards {
+    for forward in forwards {
         app.registry
             .try_register_forward(ForwardEntry {
                 available: false,
@@ -161,37 +162,52 @@ fn register_and_discover(
         tracing::info!(forward = %forward.name, is_static = forward.is_static, "registered startup forward");
     }
     restore_disabled_entries(app, retained);
-    discover_startup_forwards(app, forwards, retained)
+    Ok(())
 }
 
-fn discover_startup_forwards(
+pub fn recover(
     app: &App,
-    mut forwards: Vec<ForwardEntry>,
+    lifecycle: &Lifecycle,
     retained: &RegistrySnapshot,
+    forwards: Vec<ForwardEntry>,
 ) -> Result<()> {
-    use rhaf_portal_core::reconnect::{discover_configured_forward, should_discover_at_startup};
-
-    forwards.retain(|forward| should_discover_at_startup(&app.registry, retained, forward));
-    if forwards.is_empty() {
-        return Ok(());
-    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("cannot create forward discovery runtime")?;
     runtime.block_on(async {
-        for forward in forwards {
-            tracing::info!(forward = %forward.name, "discovering from forward");
-            Box::pin(discover_configured_forward(
-                &app.registry,
-                &app.broker,
-                &app.audit_sink,
-                &forward.name,
-            ))
-            .await;
+        Box::pin(lifecycle.recover(&app.broker, Some(app.audit_sink.as_ref()))).await?;
+        Box::pin(discover_startup_forwards(app, retained, forwards)).await;
+        Ok::<_, rhaf_portal_core::lifecycle::WriteError>(())
+    })?;
+    app.registry
+        .flush_persistence(std::time::Duration::from_secs(10))
+        .context("cannot flush startup discovery")
+}
+
+async fn discover_startup_forwards(
+    app: &App,
+    retained: &RegistrySnapshot,
+    forwards: Vec<ForwardEntry>,
+) {
+    use rhaf_portal_core::lifecycle::validate_refresh;
+    use rhaf_portal_core::reconnect::{discover_configured_forward, should_discover_at_startup};
+
+    for forward in forwards {
+        if validate_refresh(&app.registry, &forward).is_err()
+            || !should_discover_at_startup(&app.registry, retained, &forward)
+        {
+            continue;
         }
-    });
-    Ok(())
+        tracing::info!(forward = %forward.name, "discovering from forward");
+        Box::pin(discover_configured_forward(
+            &app.registry,
+            &app.broker,
+            &app.audit_sink,
+            &forward.name,
+        ))
+        .await;
+    }
 }
 
 fn restore_disabled_entries(app: &App, retained: &RegistrySnapshot) {

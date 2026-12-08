@@ -308,12 +308,16 @@ pub async fn discover_configured_forward(
     let Some(request) = registry.begin_forward_refresh(name) else {
         return;
     };
+    if validate_refresh(registry, request.target()).is_err() {
+        return;
+    }
     if request
         .target()
         .binding_for(CredentialPurpose::Discovery)
         .is_none()
     {
-        let _ = Box::pin(discover_and_publish(request, broker, Some(audit.as_ref()))).await;
+        let result = Box::pin(discover(broker, Some(audit.as_ref()), &request)).await;
+        publish_startup_discovery(registry, request, result);
         return;
     }
     // The upstream transport logs from its own spawned task. A dedicated
@@ -325,6 +329,16 @@ pub async fn discover_configured_forward(
     .await
     .inspect_err(|error| tracing::warn!(%error, "bootstrap forward discovery task failed"))
     {
+        publish_startup_discovery(registry, request, result);
+    }
+}
+
+fn publish_startup_discovery(
+    registry: &RuntimeRegistry,
+    request: ForwardDiscoveryRequest,
+    result: Result<DiscoveredForward, DiscoveryFailure>,
+) {
+    if validate_refresh(registry, request.target()).is_ok() {
         let _ = publish_discovery(registry, request, result.map_err(|failure| failure.message));
     }
 }

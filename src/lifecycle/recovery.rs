@@ -1,0 +1,195 @@
+use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
+use wanaku_infra::registry::RuntimeRegistry;
+use wanaku_types::registry::{ForwardEntry, ForwardRegistry, NamespaceEntry, NamespaceRegistry};
+
+use super::write::{begin_discovery, prepare, publish, valid_address, wait_for_persistence};
+use super::{
+    ACTIVE, DELETING, FAILED, INTENT, Lifecycle, LifecycleError, REGISTERING, Registration, STATE,
+    WriteError, WriteMode, label, namespace_has_contents, namespace_is_occupied, reservation_owner,
+};
+
+impl Lifecycle {
+    /// Reconcile the loaded registry before listeners or reconnect can modify it.
+    pub async fn recover(
+        &self,
+        broker: &CredentialBroker,
+        audit: Option<&dyn CredentialAuditSink>,
+    ) -> Result<(), WriteError> {
+        let namespaces = self.registry().list_namespaces();
+        for namespace in &namespaces {
+            report(namespace, self.resume(namespace, broker, audit).await)?;
+        }
+        for namespace in &namespaces {
+            report(namespace, self.repair_active(namespace))?;
+        }
+        wait_for_persistence(self.registry().clone()).await
+    }
+
+    async fn resume(
+        &self,
+        namespace: &NamespaceEntry,
+        broker: &CredentialBroker,
+        audit: Option<&dyn CredentialAuditSink>,
+    ) -> Result<(), WriteError> {
+        let Some(registration) = owned_registration(namespace) else {
+            return Ok(());
+        };
+        if namespace.name == registration.progressive_namespace() {
+            return if label(&namespace.labels, STATE) == Some(REGISTERING) {
+                self.remove_orphan_peer(&registration)
+            } else {
+                Ok(())
+            };
+        }
+        match label(&namespace.labels, STATE) {
+            Some(DELETING | FAILED) => {
+                self.delete(&registration.forward, broker).await?;
+            }
+            Some(REGISTERING) => {
+                Box::pin(self.resume_registration(&registration, namespace, broker, audit)).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn resume_registration(
+        &self,
+        registration: &Registration,
+        namespace: &NamespaceEntry,
+        broker: &CredentialBroker,
+        audit: Option<&dyn CredentialAuditSink>,
+    ) -> Result<(), WriteError> {
+        let registry = self.registry();
+        if Registration::lookup(registry, &registration.forward)?.as_ref() != Some(registration) {
+            return Err(LifecycleError::Conflict.into());
+        }
+        if registry.get_forward(&registration.forward).is_some() {
+            registration.set_marker_state(registry, ACTIVE)?;
+            return Ok(());
+        }
+        let Some(intent) = label(&namespace.labels, INTENT) else {
+            self.delete(&registration.forward, broker).await?;
+            return Ok(());
+        };
+        let candidate = parse_intent(intent, registration)?;
+        registration.repair_peer(registry, REGISTERING)?;
+        let discovery = begin_discovery(registry, registration, candidate, false)?;
+        let result = Box::pin(prepare(broker, audit, &discovery)).await;
+        publish(
+            registry,
+            registration,
+            discovery,
+            *result,
+            WriteMode::Create,
+        )?;
+        Ok(())
+    }
+
+    fn remove_orphan_peer(&self, registration: &Registration) -> Result<(), WriteError> {
+        let registry = self.registry();
+        if namespace_is_occupied(registry, &registration.conventional_namespace())
+            || registry.get_forward(&registration.forward).is_some()
+        {
+            return Ok(());
+        }
+        let name = registration.progressive_namespace();
+        if registry.get_namespace(&name).is_some() {
+            registration.owned_namespace(registry, &name)?;
+            if !namespace_has_contents(registry, &name) {
+                registry
+                    .try_remove_namespace(&name)
+                    .map_err(LifecycleError::Registry)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn repair_active(&self, namespace: &NamespaceEntry) -> Result<(), WriteError> {
+        let Some(registration) = owned_registration(namespace)
+            .filter(|registration| namespace.name == registration.conventional_namespace())
+        else {
+            return Ok(());
+        };
+        let registry = self.registry();
+        let active = registry
+            .get_namespace(&namespace.name)
+            .is_some_and(|current| label(&current.labels, STATE) == Some(ACTIVE));
+        if active
+            && Registration::lookup(registry, &registration.forward)?.as_ref()
+                == Some(&registration)
+            && registry.get_forward(&registration.forward).is_some()
+        {
+            registration.repair_peer(registry, ACTIVE)?;
+        }
+        Ok(())
+    }
+}
+
+impl Registration {
+    pub(super) fn repair_peer(
+        &self,
+        registry: &RuntimeRegistry,
+        state: &str,
+    ) -> Result<(), LifecycleError> {
+        let name = self.progressive_namespace();
+        let mut peer = match registry.get_namespace(&name) {
+            Some(_) => self.owned_namespace(registry, &name)?,
+            None if namespace_has_contents(registry, &name) => {
+                return Err(LifecycleError::Conflict);
+            }
+            None => {
+                return registry
+                    .try_register_namespace(self.namespace(name, state))
+                    .map_err(LifecycleError::Registry);
+            }
+        };
+        if label(&peer.labels, STATE) == Some(state) {
+            return Ok(());
+        }
+        peer.labels.insert(STATE.to_owned(), state.to_owned());
+        registry
+            .try_register_namespace(peer)
+            .map_err(LifecycleError::Registry)
+    }
+}
+
+fn owned_registration(namespace: &NamespaceEntry) -> Option<Registration> {
+    let registration = Registration::from_labels(reservation_owner(namespace)?, &namespace.labels)?;
+    (!namespace.is_virtual()
+        && (namespace.name == registration.conventional_namespace()
+            || namespace.name == registration.progressive_namespace()))
+    .then_some(registration)
+}
+
+fn parse_intent(intent: &str, registration: &Registration) -> Result<ForwardEntry, LifecycleError> {
+    let candidate: ForwardEntry =
+        serde_json::from_str(intent).map_err(|_| LifecycleError::Conflict)?;
+    if candidate.name != registration.forward
+        || candidate.namespace.is_some()
+        || candidate.is_static
+        || !valid_address(&candidate.address)
+        || candidate
+            .labels
+            .keys()
+            .any(|key| super::is_lifecycle_label(key))
+        || candidate
+            .credential_bindings
+            .values()
+            .any(|id| id.trim().is_empty())
+    {
+        return Err(LifecycleError::Conflict);
+    }
+    Ok(candidate)
+}
+
+fn report(namespace: &NamespaceEntry, result: Result<(), WriteError>) -> Result<(), WriteError> {
+    match result {
+        Err(error @ (WriteError::Persistence | WriteError::Timeout)) => Err(error),
+        Err(error) => {
+            tracing::warn!(namespace = %namespace.name, %error, "lifecycle recovery could not reconcile a registration");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}

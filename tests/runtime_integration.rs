@@ -40,6 +40,13 @@ async fn product_catalog_without_external_services() -> Result<()> {
 }
 
 #[tokio::test]
+async fn recovers_durable_forward_lifecycle_before_serving_requests() -> Result<()> {
+    Harness::management_only()?
+        .verify_lifecycle_recovery()
+        .await
+}
+
+#[tokio::test]
 #[ignore = "requires RHAF_MCP_FIXTURE_JAR and RHAF_MCP_FIXTURE_REVISION"]
 async fn conventional_runtime_against_controlled_mcp_fixture() -> Result<()> {
     let harness = Harness::from_env()?;
@@ -60,6 +67,7 @@ async fn conventional_runtime_against_controlled_mcp_fixture() -> Result<()> {
     harness.verify_restart(&expected).await?;
     harness.verify_lifecycle_replacement().await?;
     second.stop().await?;
+    harness.verify_presentation_recovery(&expected).await?;
     harness
         .verify_observational_deny_and_storage_failure(&expected)
         .await?;

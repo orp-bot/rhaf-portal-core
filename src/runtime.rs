@@ -10,18 +10,16 @@ use praxis_protocol::http::PingoraHttp;
 use rhaf_portal_core::lifecycle::Lifecycle;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::Mutex;
-use tracing::info;
 use wanaku_server::app::App;
 
-use crate::startup::Args;
 use rhaf_portal_core::reconnect::Reconnect;
 
 pub fn run(
-    args: &Args,
     pipeline: &Config,
     app: App,
     listener: std::net::TcpListener,
     catalog: rhaf_api::models::Catalog,
+    lifecycle: Lifecycle,
 ) -> Result<()> {
     let (run_args, _signal_runtime) = ShutdownSignals::register()?;
     let registry = app.registry.clone();
@@ -29,7 +27,6 @@ pub fn run(
     let _cert_shutdowns = Box::new(PingoraHttp)
         .register(&mut server, pipeline, &app.pipelines)
         .context("cannot register MCP listener")?;
-    let lifecycle = Lifecycle::new(registry.clone());
     register_background_services(&app, &mut server, lifecycle.clone());
     let management = crate::management::ManagementService::new(
         app.management,
@@ -40,8 +37,6 @@ pub fn run(
     );
     let management = crate::listeners::BoundManagement::new(listener, management)?;
     server.server_mut().add_service(management);
-    info!(mcp = %args.mcp_listen, management = %args.management_listen,
-        version = crate::VERSION, "starting RHAF Portal Core");
     server.run_with_args(run_args);
     registry
         .flush_persistence(Duration::from_secs(10))
