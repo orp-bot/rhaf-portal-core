@@ -7,6 +7,7 @@ mod feature_config;
 mod listeners;
 mod management;
 mod persistence;
+mod progressive;
 mod runtime;
 mod startup;
 
@@ -14,12 +15,15 @@ use clap::Parser;
 
 const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    " (Wanaku c01201ae325d0a6d3fa67032c3f17bd87cc542f2)"
+    " (Wanaku 986a171823bf9106bb1273974d91f170fce6c622)"
 );
 
 fn main() -> anyhow::Result<()> {
     let args = startup::Args::parse();
     let rhaf = config::RhafConfig::load(args.rhaf_config.as_deref())?;
+    if let Some(command) = args.command.as_ref() {
+        return progressive::print_bindings(command, rhaf.search.max_results);
+    }
     let pipeline = args.pipeline()?;
     let _tracing = praxis_core::logging::init_tracing(&pipeline)?;
     tracing::debug!(
@@ -69,11 +73,13 @@ fn run(
 mod tests {
     use anyhow::{Context, Result};
 
-    const REQUIRED_DEPENDENCIES: [&str; 4] = [
+    const REQUIRED_DEPENDENCIES: [&str; 6] = [
         "wanaku-server",
         "wanaku-infra",
         "wanaku-types",
         "wanaku-feature-audit",
+        "wanaku-feature-evaluator",
+        "wanaku-feature-tool-handler",
     ];
 
     #[test]
@@ -83,14 +89,13 @@ mod tests {
 
     fn verify_revisions(manifest: &str) -> Result<()> {
         let manifest: toml::Value = toml::from_str(manifest)?;
-        let dependencies = manifest
-            .get("dependencies")
-            .and_then(toml::Value::as_table)
-            .context("dependencies missing")?;
-        for (name, declaration) in dependencies
-            .iter()
+        let dependencies = ["dependencies", "dev-dependencies"]
+            .into_iter()
+            .filter_map(|section| manifest.get(section)?.as_table())
+            .flatten()
             .filter(|(name, _)| name.starts_with("wanaku-"))
-        {
+            .collect::<Vec<_>>();
+        for &(name, declaration) in &dependencies {
             let revision = declaration
                 .get("rev")
                 .and_then(toml::Value::as_str)
@@ -104,9 +109,11 @@ mod tests {
                 "VERSION differs from {name}"
             );
         }
-        for name in REQUIRED_DEPENDENCIES {
-            assert!(dependencies.contains_key(name));
-        }
+        assert!(REQUIRED_DEPENDENCIES.iter().all(|name| {
+            dependencies
+                .iter()
+                .any(|(dependency, _)| dependency == name)
+        }));
         Ok(())
     }
 
