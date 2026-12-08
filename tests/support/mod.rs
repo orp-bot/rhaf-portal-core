@@ -1,5 +1,6 @@
 mod forward_logs;
 mod governance;
+mod handlers;
 pub mod http;
 mod lifecycle;
 mod management;

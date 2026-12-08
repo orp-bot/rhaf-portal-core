@@ -30,6 +30,8 @@ pub fn assemble_app(
     mut resources: AppResources,
     retained: &RegistrySnapshot,
 ) -> Result<(App, Vec<ForwardEntry>)> {
+    let handler_snapshot = resources.persistence.tool_handlers.as_deref();
+    validate_handler_bootstrap(settings.wanaku_config, handler_snapshot, retained)?;
     let mut forwards = retained.forwards.clone();
     for forward in &mut forwards {
         forward.is_static = false;
@@ -58,6 +60,52 @@ pub fn assemble_app(
     .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
     restore_startup_forwards(&app, &forwards, retained)?;
     Ok((app, forwards))
+}
+
+fn validate_handler_bootstrap(
+    config: Option<&serde_yaml::Value>,
+    snapshot_path: Option<&Path>,
+    retained: &RegistrySnapshot,
+) -> Result<()> {
+    use rhaf_portal_core::lifecycle::is_lifecycle_label;
+    use wanaku_feature_tool_handler::config::HandlerDefinition;
+
+    let Some(config) = config.filter(|config| config.get("tool_handlers").is_some()) else {
+        return Ok(());
+    };
+    let mut definitions = bootstrap_entries::<HandlerDefinition>(config, "tool_handlers")?;
+    definitions.extend(read_handler_snapshot(snapshot_path)?);
+    ensure!(
+        !definitions.iter().any(|definition| {
+            let namespace = definition
+                .tool
+                .namespace
+                .as_deref()
+                .unwrap_or(DEFAULT_NAMESPACE);
+            retained.namespaces.iter().any(|entry| {
+                entry.labels.keys().any(|key| is_lifecycle_label(key))
+                    && (entry.name == namespace
+                        || definition.allowed_namespaces.contains(&entry.name))
+            })
+        }),
+        "bootstrap tool handlers conflict with RHAF lifecycle metadata"
+    );
+    Ok(())
+}
+
+fn read_handler_snapshot(
+    path: Option<&Path>,
+) -> Result<Vec<wanaku_feature_tool_handler::config::HandlerDefinition>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).context("invalid persisted handler configuration")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error).context("cannot read persisted handler configuration"),
+    }
 }
 
 fn stage_retained_forwards(persistence: &mut AppPersistence) {
@@ -242,7 +290,7 @@ fn disabled_entries<T: Clone>(entries: &[T], keep: impl Fn(&T) -> bool) -> Vec<T
         .collect()
 }
 
-const DIAGNOSTIC_SECTIONS: [&str; 13] = [
+const DIAGNOSTIC_SECTIONS: [&str; 14] = [
     "forwards",
     "namespaces",
     "bindings",
@@ -250,6 +298,7 @@ const DIAGNOSTIC_SECTIONS: [&str; 13] = [
     "typesafe_system_one_connections",
     "opa_connections",
     "evaluators",
+    "tool_handlers",
     "action_policy",
     "simulation",
     "governance",
@@ -557,7 +606,8 @@ mod lifecycle_bootstrap_tests {
 
     use super::{
         AppPersistence, NamespaceEntry, PersistenceBackend, RegistrySnapshot, bootstrap_entries,
-        separate_forward_discovery, stage_retained_forwards, validate_lifecycle_bootstrap,
+        separate_forward_discovery, stage_retained_forwards, validate_handler_bootstrap,
+        validate_lifecycle_bootstrap,
     };
 
     #[test]
@@ -650,6 +700,33 @@ mod lifecycle_bootstrap_tests {
         validate_lifecycle_bootstrap(Some(&config), &retained)?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn bootstrap_cannot_replace_managed_runtime_bindings() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let persistence = Arc::new(FilePersistence::new(directory.path().join("registry.json")));
+        let registry = RuntimeRegistry::with_persistence(persistence.clone());
+        Lifecycle::new(registry.clone())
+            .reserve("managed", "owned")
+            .await?;
+        registry.flush_persistence(Duration::from_secs(5))?;
+        let retained = persistence.load()?;
+        let path = directory.path().join("tool-handlers.json");
+        let definition = serde_json::json!([{
+            "tool": {
+                "name": "search", "type": "wasm", "uri": "", "description": "",
+                "namespace": "owned-progressive", "inputSchema": {"type": "object"}
+            },
+            "path": "/components/handler.wasm"
+        }]);
+        let authored = serde_yaml::to_value(serde_json::json!({"tool_handlers": definition}))?;
+        assert!(validate_handler_bootstrap(Some(&authored), Some(&path), &retained).is_err());
+        std::fs::write(&path, serde_json::to_vec(&definition)?)?;
+        let empty = serde_yaml::from_str("tool_handlers: []")?;
+        assert!(validate_handler_bootstrap(Some(&empty), Some(&path), &retained).is_err());
+        validate_handler_bootstrap(None, Some(&path), &retained)?;
+        Ok(())
+    }
 }
 
 pub fn governance(root: Option<&serde_yaml::Value>) -> Result<GovernanceConfig> {
@@ -736,6 +813,7 @@ pub fn resources(
     Ok((
         AppResources {
             persistence: AppPersistence {
+                tool_handlers: Some(directory.join("tool-handlers.json")),
                 registry: Some(persistence.clone()),
                 audit: Some(persistence.clone()),
                 ..AppPersistence::default()
@@ -749,7 +827,7 @@ pub fn resources(
 
 fn validate_directory(directory: &Path) -> Result<()> {
     std::fs::create_dir_all(directory).context("cannot create data directory")?;
-    for filename in ["registry.json", "audit-events.json"] {
+    for filename in ["registry.json", "audit-events.json", "tool-handlers.json"] {
         validate_snapshot_path(&directory.join(filename))
             .with_context(|| format!("invalid persistence snapshot path {filename}"))?;
     }
@@ -763,7 +841,11 @@ fn validate_directory(directory: &Path) -> Result<()> {
         .sync_all()
         .context("cannot sync data directory")?;
     probe.close().context("cannot remove storage probe")?;
-    for filename in ["registry.json.tmp", "audit-events.json.tmp"] {
+    for filename in [
+        "registry.json.tmp",
+        "audit-events.json.tmp",
+        "tool-handlers.json.tmp",
+    ] {
         validate_temporary_file(&directory.join(filename))
             .with_context(|| format!("cannot write persistence temporary file {filename}"))?;
     }

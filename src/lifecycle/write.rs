@@ -256,7 +256,7 @@ pub(super) fn valid_address(address: &str) -> bool {
         && NormalizedOrigin::from_address(address).is_ok()
 }
 
-pub(super) async fn wait_for_persistence(registry: RuntimeRegistry) -> Result<(), WriteError> {
+pub async fn wait_for_persistence(registry: RuntimeRegistry) -> Result<(), WriteError> {
     match tokio::task::spawn_blocking(move || registry.flush_persistence(PERSISTENCE_TIMEOUT)).await
     {
         Ok(Ok(())) => Ok(()),

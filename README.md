@@ -206,8 +206,7 @@ The client-facing MCP endpoint is stateless. Initialization returns no
 `Mcp-Session-Id`. Each client can initialize, send `notifications/initialized`,
 list tools, and call tools independently. Initialize clients again after a
 restart. The integration check verifies this behavior against the pinned
-runtime. This runtime does not add a WASM tool host, full lifecycle concurrency,
-or healthy-forward catalog refresh.
+runtime.
 
 ## Build the progressive tool component
 
@@ -240,20 +239,91 @@ Use the portable `.wasm` with the pinned Wanaku handler loader. The guest uses W
   or host error.
 
 The guest places search and describe results in MCP `structuredContent`.
-Generate Wanaku handler definitions from the RHAF settings.
+
+## Attach the progressive tools
+
+Copy the portable `.wasm` from the build above or download it from the PR build
+artifacts. Put the component at a stable path readable by the runtime. For a
+container, mount the file read-only and use its path inside the container.
+
+Start Core. Register a forward with the namespace base `example`. Replace the
+forward address with the address of your MCP server. Core creates the concrete
+namespaces `example-all` and `example-progressive`. Create the virtual namespace
+`example` with both as members.
+
+Use the authenticated management boundary for these operations. The following
+commands use the local management listener of an isolated instance.
+
+```bash
+management=http://127.0.0.1:8080
+curl --fail-with-body "$management/api/rhaf/v1/forwards" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"example-source","namespaceBase":"example","address":"https://mcp.example.com/mcp"}'
+curl --fail-with-body "$management/api/v1/namespaces" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"example","members":["example-all","example-progressive"]}'
+```
+
+Generate the definitions with the same RHAF settings that you use for Core.
+Omit `--rhaf-config` if Core uses the default settings.
 
 ```bash
 cargo run --locked -- --rhaf-config rhaf.yaml progressive-bindings \
-  --base example --component target/wasm32-wasip2/release/rhaf_progressive.wasm
+  --base example --component /opt/rhaf/components/rhaf_progressive.wasm > handlers.json
 ```
 
-The command prints the three definitions as a JSON array. Wanaku validates
-and passes the public arguments unchanged. The search binding grants the
-guest read access to its own definition so the guest can use the same
-maximum as the registered input schema. The definitions also grant access
-to the paired conventional namespace. The host enforces caller scope.
-Runtime attachment and scoped host authorization are tracked in issues #19
-and #20.
+Apply the array through the same management boundary.
+
+```bash
+curl --fail-with-body -X PUT "$management/api/v1/tool-handlers" \
+  -H 'Content-Type: application/json' --data-binary @handlers.json
+```
+
+`PUT` replaces the full handler configuration. On a shared instance, first
+get the current array with `GET /api/v1/tool-handlers` and include the
+definitions you want to keep, including all other managed bindings. A failed
+replacement retains the previous bindings. Core records the registration ID
+as the owner of each managed binding. Forward discovery updates the
+capabilities owned by the forward and preserves the generated bindings.
+
+To remove a binding, send `DELETE /api/v1/tool-handlers/{namespace}/{name}`.
+Before deleting a managed registration, remove its handler bindings and
+delete the virtual namespace that references the pair.
+Before deleting an independently administered namespace, remove or replace any
+handler that owns a tool in that namespace or grants access to it.
+
+Core saves active definitions in `tool-handlers.json` in the data directory.
+Keep the portable component files at their registered paths across restarts.
+Core compiles the files again during startup. Startup fails if a saved
+definition or component cannot load. For independently administered namespaces,
+you can also set `tool_handlers` in the bootstrap YAML to replace the saved
+configuration at startup. Omit this key to keep runtime changes across restarts.
+
+Point MCP clients to `http://127.0.0.1:8081/virtual-ns/example/mcp`. The virtual
+namespace exposes both members, subject to their configured policies. The
+guest's grants limit it to the namespaces needed by each tool. `search` also
+reads its own definition to get the same maximum as its input schema.
+Use the virtual endpoint to give the progressive handler request scope for the
+conventional namespace. See the [progressive namespace authorization requirements](https://github.com/rhaf-ai/rhaf-portal-core/issues/20).
+
+List the tools to check for `example-progressive/search`,
+`example-progressive/describe`, and `example-progressive/invoke`. Call
+`search` to check the structured response.
+
+```bash
+endpoint=http://127.0.0.1:8081/virtual-ns/example/mcp
+curl --fail-with-body "$endpoint" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+curl --fail-with-body "$endpoint" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"example-progressive/search","arguments":{}}}'
+```
+
+Target calls use the same validation, governance, audit, and credential broker
+as direct MCP calls. The guest receives typed arguments and MCP results.
+Credentials stay in the host. Wanaku limits guest fuel, memory, execution time,
+concurrent execution, and nested calls. See the [Wanaku handler contract](https://github.com/wanaku-ai/wanaku/blob/986a171823bf9106bb1273974d91f170fce6c622/docs/extend/wasm-tool-handlers.md).
 
 ## Verify real MCP forwarding
 

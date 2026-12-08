@@ -56,9 +56,9 @@ wanaku-infra = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823b
 wanaku-types = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
 wanaku-feature-audit = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
 wanaku-feature-evaluator = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
+wanaku-feature-tool-handler = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
 
 [dev-dependencies]
-wanaku-feature-tool-handler = { git = "https://github.com/wanaku-ai/wanaku", rev = "986a171823bf9106bb1273974d91f170fce6c622" }
 nix = { version = "0.32", default-features = false, features = ["signal", "process", "fs"] }
 toml = "1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
