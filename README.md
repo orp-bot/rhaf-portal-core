@@ -242,14 +242,73 @@ The guest places search and describe results in MCP `structuredContent`.
 
 ## Attach the progressive tools
 
-Copy the portable `.wasm` from the build above or download it from the PR build
-artifacts. Put the component at a stable path readable by the runtime. For a
-container, mount the file read-only and use its path inside the container.
+### Prepare the component and settings
 
-Start Core. Register a forward with the namespace base `example`. Replace the
-forward address with the address of your MCP server. Core creates the concrete
-namespaces `example-all` and `example-progressive`. Create the virtual namespace
-`example` with both as members.
+From the repository root, create a directory for this example. Copy the
+portable component from the build above. If you downloaded the PR build
+artifact, extract it and replace the source path in the `install` command
+with the path to the extracted `rhaf_progressive.wasm`.
+
+```bash
+demo_dir="$PWD/progressive-demo"
+mkdir -p "$demo_dir/data"
+install -d -m 0755 "$demo_dir/components"
+install -m 0644 target/wasm32-wasip2/release/rhaf_progressive.wasm \
+  "$demo_dir/components/rhaf_progressive.wasm"
+cat > "$demo_dir/rhaf.yaml" <<'YAML'
+search:
+  max_results: 50
+YAML
+chmod 0644 "$demo_dir/rhaf.yaml"
+```
+
+The RHAF settings file sets the maximum page size for `search`. Pass it to
+both Core and the binding generator. This example uses the embedded Wanaku
+settings and registers the forward and handlers through management.
+
+### Start Core
+
+For a native process, start Core from the repository root:
+
+```bash
+cargo run --locked -- --data-dir "$demo_dir/data" --rhaf-config "$demo_dir/rhaf.yaml"
+```
+
+For a Linux Docker deployment, build the image:
+
+```bash
+cargo build-image --tag localhost/rhaf-portal-core:dev
+```
+
+Use the tag printed by `cargo build-image` in the run command. This example
+uses the x86_64 tag and rootful Docker. Give the image's runtime user
+(UID 1001, GID 0) write access to the data directory. Mount the component and
+settings read-only.
+
+```bash
+sudo chown 1001:0 "$demo_dir/data"
+docker run --rm \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 \
+  --mount "type=bind,src=$demo_dir/components,dst=/opt/rhaf/components,readonly" \
+  --mount "type=bind,src=$demo_dir/rhaf.yaml,dst=/etc/rhaf-portal/rhaf.yaml,readonly" \
+  --mount "type=bind,src=$demo_dir/data,dst=/var/lib/rhaf-portal" \
+  localhost/rhaf-portal-core:dev-x86_64 \
+  --management-listen 0.0.0.0:8080 --mcp-listen 0.0.0.0:8081 \
+  --data-dir /var/lib/rhaf-portal --rhaf-config /etc/rhaf-portal/rhaf.yaml
+```
+
+If SELinux blocks access to these dedicated example mounts, use Docker's
+`-v host_path:container_path:ro,Z` form for the component and settings.
+Use `-v host_path:container_path:Z` for the writable data directory.
+
+### Register the forward and handlers
+
+Open a second terminal in the repository root. Register a forward with the
+namespace base `example`. Replace the forward address with the address of your
+MCP server as seen by Core. For Docker, use an address reachable from the
+container. Core creates the concrete namespaces `example-all` and
+`example-progressive`. Create the virtual namespace `example` with both as
+members.
 
 Use the authenticated management boundary for these operations. The following
 commands use the local management listener of an isolated instance.
@@ -264,24 +323,27 @@ curl --fail-with-body "$management/api/v1/namespaces" \
   -d '{"name":"example","members":["example-all","example-progressive"]}'
 ```
 
-Generate the definitions with the same RHAF settings that you use for Core.
-Omit `--rhaf-config` if Core uses the default settings.
+Generate the definitions. Set `component` to the absolute path as seen by
+the running Core process. For Docker, set it to
+`/opt/rhaf/components/rhaf_progressive.wasm`.
 
 ```bash
-cargo run --locked -- --rhaf-config rhaf.yaml progressive-bindings \
-  --base example --component /opt/rhaf/components/rhaf_progressive.wasm > handlers.json
+demo_dir="$PWD/progressive-demo"
+component="$demo_dir/components/rhaf_progressive.wasm"
+cargo run --locked -- --rhaf-config "$demo_dir/rhaf.yaml" progressive-bindings \
+  --base example --component "$component" > "$demo_dir/handlers.json"
 ```
 
 Apply the array through the same management boundary.
 
 ```bash
 curl --fail-with-body -X PUT "$management/api/v1/tool-handlers" \
-  -H 'Content-Type: application/json' --data-binary @handlers.json
+  -H 'Content-Type: application/json' --data-binary "@$demo_dir/handlers.json"
 ```
 
 `PUT` replaces the full handler configuration. On a shared instance, first
-get the current array with `GET /api/v1/tool-handlers` and include the
-definitions you want to keep, including all other managed bindings. A failed
+get the current array from the `data` field of `GET /api/v1/tool-handlers`.
+Include the definitions you want to keep, including all other managed bindings. A failed
 replacement retains the previous bindings. Core records the registration ID
 as the owner of each managed binding. Forward discovery updates the
 capabilities owned by the forward and preserves the generated bindings.
@@ -326,12 +388,16 @@ as direct MCP calls. The guest receives typed arguments and MCP results.
 Credentials stay in the host. Wanaku limits guest fuel, memory, execution time,
 concurrent execution, and nested calls. See the [Wanaku handler contract](https://github.com/wanaku-ai/wanaku/blob/986a171823bf9106bb1273974d91f170fce6c622/docs/extend/wasm-tool-handlers.md).
 
-## Verify real MCP forwarding
+## Verify real MCP forwarding with the external fixture
 
-Use JDK 21 or later and Maven 3.9 or later for the controlled MCP fixture.
-The HTTPS test uses `keytool` from the JDK to create a temporary certificate.
-Normal Rust builds and tests do not require Java or Maven. Build Core and the
-fixture:
+Core and its integration harness are written in Rust. Use the standard
+`cargo test --workspace --locked` command for the regular workspace tests.
+
+To run the optional end-to-end checks against a separate MCP server, build
+the controlled fixture from [rhaf-portal-tests](https://github.com/rhaf-ai/rhaf-portal-tests).
+That external fixture requires JDK 21 or later and Maven 3.9 or later.
+The Rust harness starts the fixture JAR as a separate process. The HTTPS
+check uses the JDK's `keytool` to create a temporary certificate.
 
 ```bash
 cargo build --workspace --locked
