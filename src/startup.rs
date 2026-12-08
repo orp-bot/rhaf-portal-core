@@ -30,8 +30,6 @@ pub fn assemble_app(
     mut resources: AppResources,
     retained: &RegistrySnapshot,
 ) -> Result<(App, Vec<ForwardEntry>)> {
-    let handler_snapshot = resources.persistence.tool_handlers.as_deref();
-    validate_handler_bootstrap(settings.wanaku_config, handler_snapshot, retained)?;
     let mut forwards = retained.forwards.clone();
     for forward in &mut forwards {
         forward.is_static = false;
@@ -43,10 +41,8 @@ pub fn assemble_app(
             forwards.push(forward);
         }
     }
-    let config = settings
-        .wanaku_config
-        .map(|config| separate_forward_discovery(config, &forwards, retained))
-        .transpose()?;
+    let handlers = resources.persistence.tool_handlers.as_deref();
+    let config = prepare_bootstrap(settings.wanaku_config, handlers, &forwards, retained)?;
     if !retained.forwards.is_empty() {
         stage_retained_forwards(&mut resources.persistence);
     }
@@ -62,19 +58,42 @@ pub fn assemble_app(
     Ok((app, forwards))
 }
 
-fn validate_handler_bootstrap(
+fn prepare_bootstrap(
     config: Option<&serde_yaml::Value>,
     snapshot_path: Option<&Path>,
+    forwards: &[ForwardEntry],
+    retained: &RegistrySnapshot,
+) -> Result<Option<serde_yaml::Value>> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    let mut config = separate_forward_discovery(config, forwards, retained)?;
+    if config.get("tool_handlers").is_some() {
+        if snapshot_path
+            .map(Path::try_exists)
+            .transpose()?
+            .unwrap_or(false)
+        {
+            // The snapshot includes successful management changes, including removals.
+            config
+                .as_mapping_mut()
+                .context(ASSEMBLY_ERROR)?
+                .remove("tool_handlers");
+        } else {
+            validate_handler_bootstrap(&config, retained)?;
+        }
+    }
+    Ok(Some(config))
+}
+
+fn validate_handler_bootstrap(
+    config: &serde_yaml::Value,
     retained: &RegistrySnapshot,
 ) -> Result<()> {
     use rhaf_portal_core::lifecycle::is_lifecycle_label;
     use wanaku_feature_tool_handler::config::HandlerDefinition;
 
-    let Some(config) = config.filter(|config| config.get("tool_handlers").is_some()) else {
-        return Ok(());
-    };
-    let mut definitions = bootstrap_entries::<HandlerDefinition>(config, "tool_handlers")?;
-    definitions.extend(read_handler_snapshot(snapshot_path)?);
+    let definitions = bootstrap_entries::<HandlerDefinition>(config, "tool_handlers")?;
     ensure!(
         !definitions.iter().any(|definition| {
             let namespace = definition
@@ -91,21 +110,6 @@ fn validate_handler_bootstrap(
         "bootstrap tool handlers conflict with RHAF lifecycle metadata"
     );
     Ok(())
-}
-
-fn read_handler_snapshot(
-    path: Option<&Path>,
-) -> Result<Vec<wanaku_feature_tool_handler::config::HandlerDefinition>> {
-    let Some(path) = path else {
-        return Ok(Vec::new());
-    };
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).context("invalid persisted handler configuration")
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error).context("cannot read persisted handler configuration"),
-    }
 }
 
 fn stage_retained_forwards(persistence: &mut AppPersistence) {
@@ -606,7 +610,7 @@ mod lifecycle_bootstrap_tests {
 
     use super::{
         AppPersistence, NamespaceEntry, PersistenceBackend, RegistrySnapshot, bootstrap_entries,
-        separate_forward_discovery, stage_retained_forwards, validate_handler_bootstrap,
+        prepare_bootstrap, separate_forward_discovery, stage_retained_forwards,
         validate_lifecycle_bootstrap,
     };
 
@@ -702,7 +706,7 @@ mod lifecycle_bootstrap_tests {
     }
 
     #[tokio::test]
-    async fn bootstrap_cannot_replace_managed_runtime_bindings() -> anyhow::Result<()> {
+    async fn bootstrap_seeds_handlers_only_before_snapshot_exists() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let persistence = Arc::new(FilePersistence::new(directory.path().join("registry.json")));
         let registry = RuntimeRegistry::with_persistence(persistence.clone());
@@ -720,11 +724,15 @@ mod lifecycle_bootstrap_tests {
             "path": "/components/handler.wasm"
         }]);
         let authored = serde_yaml::to_value(serde_json::json!({"tool_handlers": definition}))?;
-        assert!(validate_handler_bootstrap(Some(&authored), Some(&path), &retained).is_err());
-        std::fs::write(&path, serde_json::to_vec(&definition)?)?;
+        assert!(prepare_bootstrap(Some(&authored), Some(&path), &[], &retained).is_err());
         let empty = serde_yaml::from_str("tool_handlers: []")?;
-        assert!(validate_handler_bootstrap(Some(&empty), Some(&path), &retained).is_err());
-        validate_handler_bootstrap(None, Some(&path), &retained)?;
+        let seed = prepare_bootstrap(Some(&empty), Some(&path), &[], &retained)?
+            .context("missing bootstrap configuration")?;
+        assert_eq!(seed.get("tool_handlers"), empty.get("tool_handlers"));
+        std::fs::write(&path, serde_json::to_vec(&definition)?)?;
+        let restored = prepare_bootstrap(Some(&empty), Some(&path), &[], &retained)?
+            .context("missing bootstrap configuration")?;
+        assert!(restored.get("tool_handlers").is_none());
         Ok(())
     }
 }

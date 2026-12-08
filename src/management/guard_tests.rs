@@ -1,13 +1,92 @@
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::json;
+use wanaku_feature_tool_handler::ToolHandlerFeature;
 use wanaku_feature_tool_handler::config::HandlerDefinition;
 use wanaku_infra::registry::{DiscoveredForward, ForwardCapabilities, RuntimeRegistry};
 use wanaku_types::feature::HttpContext;
-use wanaku_types::registry::{ForwardEntry, ToolEntry, ToolRegistry};
+use wanaku_types::registry::{
+    ForwardEntry, NamespaceEntry, NamespaceRegistry, ToolEntry, ToolRegistry,
+};
 
-use super::tests::service;
+use super::tests::{service, service_with_features};
 use super::{RawReservations, handler_snapshot_conflicts};
 use crate::progressive::{GENERATED_OWNER, GENERATED_TEMPLATE};
+
+#[tokio::test]
+async fn active_handlers_protect_owned_and_granted_namespaces() -> anyhow::Result<()> {
+    let registry = RuntimeRegistry::new();
+    for name in ["owner", "grant"] {
+        let entry = serde_json::from_value::<NamespaceEntry>(json!({"name":name}))?;
+        registry
+            .try_register_namespace(entry)
+            .map_err(anyhow::Error::msg)?;
+    }
+    let directory = tempfile::tempdir()?;
+    let handlers = persisted_handler(&registry, directory.path())?;
+    let service = service_with_features(registry.clone(), vec![Box::new(handlers)]);
+    let headers = HeaderMap::new();
+    for namespace in ["owner", "grant"] {
+        let path = format!("/api/v1/namespaces/{namespace}");
+        for (method, body) in [
+            ("DELETE", None),
+            ("PUT", Some(r#"{"name":"unused","members":["default"]}"#)),
+        ] {
+            let ctx = HttpContext::new(method, &path, None, body, &headers);
+            let response = service.dispatch(&ctx).await;
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{method} {path}");
+        }
+        assert!(
+            registry
+                .get_namespace(namespace)
+                .is_some_and(|entry| !entry.is_virtual())
+        );
+    }
+    remove_handler_and_namespaces(&service).await;
+    Ok(())
+}
+
+fn persisted_handler(
+    registry: &RuntimeRegistry,
+    directory: &std::path::Path,
+) -> anyhow::Result<ToolHandlerFeature> {
+    let component = directory.join("component.wat");
+    let source = include_str!("../../tests/fixtures/handler_result.wat")
+        .replace("RESULT_JSON", r"{\22content\22:[]}")
+        .replace("RESULT_LENGTH", "14");
+    std::fs::write(&component, source)?;
+    let feature = ToolHandlerFeature::new(registry.clone())
+        .with_persistence(directory.join("tool-handlers.json"))
+        .map_err(anyhow::Error::msg)?;
+    feature
+        .state()
+        .replace(serde_json::from_value(json!([{
+            "tool": {"name":"example", "description":"", "uri":"wasm:owner/example",
+                     "type":"wasm", "namespace":"owner", "inputSchema":{"type":"object"}},
+            "path": component,
+            "allowed_namespaces": ["grant"]
+        }]))?)
+        .map_err(anyhow::Error::msg)?;
+    Ok(feature)
+}
+
+async fn remove_handler_and_namespaces(service: &super::ManagementService) {
+    for path in [
+        "/api/v1/tool-handlers/owner/example",
+        "/api/v1/namespaces/owner",
+        "/api/v1/namespaces/grant",
+    ] {
+        let response = service
+            .dispatch(&HttpContext::new(
+                "DELETE",
+                path,
+                None,
+                None,
+                &HeaderMap::new(),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    }
+}
 
 #[tokio::test]
 async fn raw_capability_writes_respect_both_managed_namespaces() -> anyhow::Result<()> {

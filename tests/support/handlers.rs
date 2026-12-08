@@ -1,14 +1,18 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use reqwest::Method;
+use reqwest::{Certificate, Client, Method};
 use serde_json::{Value, json};
 
-use super::{CORE, Harness};
+use super::{CORE, ExitPolicy, Harness, Running};
 
 const HANDLERS: &str = "/api/v1/tool-handlers";
 const BINDING: &str = "/api/v1/tool-handlers/default/facade";
+const FIXTURE_TOKEN: &str = "synthetic-wasm-target-credential";
+const TOKEN_ENV: &str = "RHAF_WASM_FIXTURE_TOKEN";
+const KEYSTORE_PASSWORD: &str = "fixture-password";
 
 impl Harness {
     pub async fn verify_handler_lifecycle(&self) -> Result<()> {
@@ -82,13 +86,7 @@ impl Harness {
 
     pub async fn verify_handler_after_forward_refresh(&self) -> Result<()> {
         self.register_forward().await?;
-        let component = include_str!("../fixtures/handler_dispatch.wat")
-            .replace("TARGET_NAMESPACE", "default")
-            .replace("TARGET_NAME", "set_state")
-            .replace("NAMESPACE_LENGTH", "7")
-            .replace("NAME_LENGTH", "9");
-        let path = self.write_handler("dispatch", component)?;
-        self.install_handler(&handler_definition(&path)).await?;
+        self.install_dispatch_handler().await?;
         self.refresh_handler_fixture().await?;
         self.configure_handler_target_policy().await?;
         self.verify_handler_dispatch().await?;
@@ -99,6 +97,176 @@ impl Harness {
             .await?;
         let tools = self.http.tools(&self.mcp_url()).await?;
         ensure!(tools.contains("facade") && !tools.contains("set_state"));
+        Ok(())
+    }
+
+    async fn install_dispatch_handler(&self) -> Result<()> {
+        let component = include_str!("../fixtures/handler_dispatch.wat")
+            .replace("TARGET_NAMESPACE", "default")
+            .replace("TARGET_NAME", "set_state")
+            .replace("NAMESPACE_LENGTH", "7")
+            .replace("NAME_LENGTH", "9");
+        let path = self.write_handler("dispatch", component)?;
+        self.install_handler(&handler_definition(&path)).await
+    }
+
+    pub async fn verify_credential_bound_handler_dispatch(&self) -> Result<()> {
+        let origin = format!("https://{}", self.fixture);
+        let (fixture, client) = Box::pin(self.start_authenticated_fixture(&origin)).await?;
+        let core = self.start_enforcing_core(&origin).await?;
+        self.install_dispatch_handler().await?;
+        Box::pin(self.exercise_authenticated_target(&client, &format!("{origin}/control/state")))
+            .await?;
+        core.stop().await?;
+        fixture.stop().await
+    }
+
+    async fn exercise_authenticated_target(&self, client: &Client, control: &str) -> Result<()> {
+        ensure!(
+            Box::pin(client.get(control).send())
+                .await?
+                .status()
+                .as_u16()
+                == 401
+        );
+        let before = fixture_call_count(client, control).await?;
+        Box::pin(self.verify_brokered_target_call()).await?;
+        let after = fixture_call_count(client, control).await?;
+        ensure!(
+            after == before + 1,
+            "expected one credential-bound backend call"
+        );
+
+        self.configure_handler_target_policy().await?;
+        Box::pin(self.verify_enforced_target_denial()).await?;
+        ensure!(
+            fixture_call_count(client, control).await? == after,
+            "denied nested dispatch reached the backend"
+        );
+        Ok(())
+    }
+
+    async fn start_authenticated_fixture(&self, origin: &str) -> Result<(Running, Client)> {
+        let store = self.evidence.join("fixture.p12");
+        let certificate = self.evidence.join("fixture.pem");
+        generate_fixture_certificate(&store, &certificate)?;
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .tls_certs_merge([Certificate::from_pem(&std::fs::read(certificate)?)?])
+            .build()?;
+        let health = format!("{origin}/health");
+        let mut process = Running::spawn(
+            self.authenticated_fixture_command(&store),
+            &self.evidence.join("tls-fixture.log"),
+            ExitPolicy::Fixture,
+        )?;
+        process
+            .wait_ready(async || {
+                client
+                    .get(&health)
+                    .send()
+                    .await
+                    .is_ok_and(|response| response.status().is_success())
+            })
+            .await?;
+        Ok((process, client))
+    }
+
+    fn authenticated_fixture_command(&self, store: &Path) -> Command {
+        let mut command = Command::new("java");
+        command
+            .arg(format!("-Dquarkus.http.ssl-port={}", self.fixture.port()))
+            .arg(format!(
+                "-Dquarkus.http.ssl.certificate.key-store-file={}",
+                store.display()
+            ))
+            .arg(format!(
+                "-Dquarkus.http.ssl.certificate.key-store-password={KEYSTORE_PASSWORD}"
+            ))
+            .arg(format!("-Dfixture.auth-token={FIXTURE_TOKEN}"))
+            .args([
+                "-Dquarkus.http.host=127.0.0.1",
+                "-Dquarkus.http.insecure-requests=disabled",
+                "-jar",
+            ])
+            .arg(&self.fixture_jar);
+        command
+    }
+
+    async fn start_enforcing_core(&self, origin: &str) -> Result<Running> {
+        let bindings = ["discovery", "invocation"].map(|purpose| {
+            json!({
+                "id":purpose, "forwardId":"secure-target", "origin":origin,
+                "mechanism":{"type":"bearer"}, "secretRefs":[format!("env:{TOKEN_ENV}")],
+                "allowedPurposes":[purpose]
+            })
+        });
+        let config = json!({
+            "governance":{"default":{"mode":"enforce"}},
+            "forwards":[{
+                "name":"secure-target", "address":format!("{origin}/mcp"),
+                "credentialBindings":{"discovery":"discovery","invocation":"invocation"}
+            }],
+            "bindings":bindings
+        });
+        std::fs::write(self.config(), serde_json::to_vec(&config)?)?;
+        let mut command = self.core_command(&self.config(), &self.data_dir());
+        command
+            .env(TOKEN_ENV, FIXTURE_TOKEN)
+            .env("SSL_CERT_FILE", self.evidence.join("fixture.pem"))
+            .env("NO_PROXY", "127.0.0.1");
+        self.start_mcp_core(command, "handler-enforce.log").await
+    }
+
+    async fn verify_brokered_target_call(&self) -> Result<()> {
+        let result = self
+            .http
+            .call(&self.mcp_url(), "facade", credential_test_arguments())
+            .await?;
+        ensure!(
+            result["state"]["value"] == 17,
+            "expected the nested target result"
+        );
+        ensure!(
+            !result.to_string().contains(FIXTURE_TOKEN),
+            "credential reached the handler result"
+        );
+        let events = self.audit_events().await?;
+        ensure!(
+            events
+                .iter()
+                .any(|event| event["operation"] == "credential/invocation"
+                    && event["target"] == "secure-target"
+                    && event["decision"] == "allow"
+                    && event["attributes"]["binding_id"] == "invocation"),
+            "nested dispatch did not record use of the target invocation binding"
+        );
+        Ok(())
+    }
+
+    async fn verify_enforced_target_denial(&self) -> Result<()> {
+        let reply = self
+            .http
+            .request(
+                Method::POST,
+                &self.mcp_url(),
+                Some(&json!({
+                    "jsonrpc":"2.0","id":23,"method":"tools/call",
+                    "params":{"name":"facade","arguments":credential_test_arguments()}
+                })),
+            )
+            .await?;
+        ensure!(reply.body["error"]["code"] == -32003, "{}", reply.body);
+        let events = self.audit_events().await?;
+        ensure!(
+            events.iter().any(|event| event["operation"] == "tools/call"
+                && event["target"] == "set_state"
+                && event["filter"] == "wanaku_action_policy"
+                && event["decision"] == "block"
+                && event["attributes"]["deny_rule_ids"] == json!(["nested-target-deny"])),
+            "nested target denial was not audited"
+        );
         Ok(())
     }
 
@@ -183,7 +351,7 @@ impl Harness {
         Ok(serde_json::from_slice(&output.stdout)?)
     }
 
-    async fn verify_generated_search(&self) -> Result<()> {
+    pub async fn verify_generated_search(&self) -> Result<()> {
         let url = self.virtual_mcp_url();
         ensure!(
             self.http.tools(&url).await?
@@ -372,4 +540,49 @@ fn handler_definition(path: &Path) -> Value {
         },
         "path":path,"allowed_namespaces":["default"]
     })
+}
+
+fn generate_fixture_certificate(store: &Path, certificate: &Path) -> Result<()> {
+    let generated = fixture_keytool("-genkeypair", store)
+        .args(["-keyalg", "RSA", "-dname", "CN=localhost"])
+        .args(["-ext", "SAN=IP:127.0.0.1", "-validity", "2"])
+        .args(["-storetype", "PKCS12"])
+        .output()?;
+    ensure!(
+        generated.status.success(),
+        "keytool could not create the fixture key"
+    );
+    let exported = fixture_keytool("-exportcert", store).arg("-rfc").output()?;
+    ensure!(
+        exported.status.success(),
+        "keytool could not export the fixture certificate"
+    );
+    std::fs::write(certificate, exported.stdout)?;
+    Ok(())
+}
+
+fn fixture_keytool(operation: &str, store: &Path) -> Command {
+    let mut command = Command::new("keytool");
+    command
+        .args([operation, "-alias", "fixture"])
+        .args(["-storepass", KEYSTORE_PASSWORD, "-keystore"])
+        .arg(store);
+    command
+}
+
+async fn fixture_call_count(client: &Client, control: &str) -> Result<u64> {
+    client
+        .get(control)
+        .bearer_auth(FIXTURE_TOKEN)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?["callCount"]
+        .as_u64()
+        .context("fixture call count missing")
+}
+
+fn credential_test_arguments() -> Value {
+    json!({"target":"credential-bound","value":17,"enabled":true})
 }

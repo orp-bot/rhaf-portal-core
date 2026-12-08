@@ -134,6 +134,11 @@ impl ManagementService {
         if raw_lifecycle_conflict(&reservation, ctx) {
             return json_err(StatusCode::CONFLICT, RESERVED_RECORD);
         }
+        if let Some(namespace) = namespace_losing_concrete_scope(ctx)
+            && let Some(response) = handler_namespace_conflict(&self.wanaku, namespace).await
+        {
+            return response;
+        }
         if let Some(response) = self.forwards.dispatch_raw_forward(ctx).await {
             return response;
         }
@@ -167,6 +172,52 @@ impl ManagementService {
             )
         })
     }
+}
+
+fn namespace_losing_concrete_scope<'a>(ctx: &HttpContext<'a>) -> Option<&'a str> {
+    let namespace = ctx.path.strip_prefix("/api/v1/namespaces/")?;
+    if namespace.is_empty() {
+        return None;
+    }
+    match ctx.method {
+        "DELETE" => Some(namespace),
+        "PUT" => serde_json::from_str::<NamespaceEntry>(ctx.body.unwrap_or_default())
+            .ok()?
+            .members
+            .map(|_| namespace),
+        _ => None,
+    }
+}
+
+async fn handler_namespace_conflict(
+    wanaku: &WanakuManagementService,
+    namespace: &str,
+) -> Option<Response<Vec<u8>>> {
+    let headers = http::HeaderMap::new();
+    let query = HttpContext::new("GET", "/api/v1/tool-handlers", None, None, &headers);
+    let response = wanaku.dispatch(&query).await;
+    let definitions = serde_json::from_slice::<rhaf_api::models::Response<Vec<HandlerDefinition>>>(
+        response.body(),
+    );
+    if let (StatusCode::OK, Ok(definitions)) = (response.status(), definitions) {
+        let referenced = definitions.data.iter().any(|binding| {
+            binding_namespace(&binding.tool) == namespace
+                || binding
+                    .allowed_namespaces
+                    .iter()
+                    .any(|grant| grant == namespace)
+        });
+        return referenced.then(|| {
+            json_err(
+                StatusCode::CONFLICT,
+                "namespace is required by a tool handler",
+            )
+        });
+    }
+    Some(json_err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "tool handler definitions unavailable",
+    ))
 }
 
 async fn apply_handler_snapshot(
@@ -579,9 +630,16 @@ mod tests {
     }
 
     pub(super) fn service_with_registry(registry: RuntimeRegistry) -> ManagementService {
+        service_with_features(registry, Vec::new())
+    }
+
+    pub(super) fn service_with_features(
+        registry: RuntimeRegistry,
+        features: Vec<Box<dyn wanaku_types::feature::Feature>>,
+    ) -> ManagementService {
         let broker = Arc::new(CredentialBroker::new(ResolverRegistry::new()));
         ManagementService::new(
-            WanakuManagementService::new(registry.clone(), Arc::clone(&broker), None, Vec::new()),
+            WanakuManagementService::new(registry.clone(), Arc::clone(&broker), None, features),
             super::Lifecycle::new(registry),
             broker,
             None,

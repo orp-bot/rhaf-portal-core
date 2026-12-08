@@ -289,15 +289,16 @@ capabilities owned by the forward and preserves the generated bindings.
 To remove a binding, send `DELETE /api/v1/tool-handlers/{namespace}/{name}`.
 Before deleting a managed registration, remove its handler bindings and
 delete the virtual namespace that references the pair.
-Before deleting an independently administered namespace, remove or replace any
-handler that owns a tool in that namespace or grants access to it.
+Core returns HTTP 409 if you try to delete a namespace or make it virtual
+while a handler owns a tool there or grants access to it. Remove or replace
+the dependent handler first.
 
 Core saves active definitions in `tool-handlers.json` in the data directory.
 Keep the portable component files at their registered paths across restarts.
 Core compiles the files again during startup. Startup fails if a saved
 definition or component cannot load. For independently administered namespaces,
-you can also set `tool_handlers` in the bootstrap YAML to replace the saved
-configuration at startup. Omit this key to keep runtime changes across restarts.
+configure `tool_handlers` in the bootstrap YAML to seed the initial handler
+configuration. Once the handler snapshot exists, Core restores it on restart.
 
 Point MCP clients to `http://127.0.0.1:8081/virtual-ns/example/mcp`. The virtual
 namespace exposes both members, subject to their configured policies. The
@@ -327,7 +328,8 @@ concurrent execution, and nested calls. See the [Wanaku handler contract](https:
 
 ## Verify real MCP forwarding
 
-Use Java 21 or later and Maven 3.9 or later for the controlled HTTP MCP fixture.
+Use JDK 21 or later and Maven 3.9 or later for the controlled MCP fixture.
+The HTTPS test uses `keytool` from the JDK to create a temporary certificate.
 Normal Rust builds and tests do not require Java or Maven. Build Core and the
 fixture:
 
