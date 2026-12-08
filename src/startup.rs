@@ -182,7 +182,9 @@ pub fn recover(
     })?;
     app.registry
         .flush_persistence(std::time::Duration::from_secs(10))
-        .context("cannot flush startup discovery")
+        .context("cannot flush startup discovery")?;
+    runtime.block_on(lifecycle.repair_presentation());
+    Ok(())
 }
 
 async fn discover_startup_forwards(

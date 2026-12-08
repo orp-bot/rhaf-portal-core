@@ -23,16 +23,44 @@ const WAIT: Duration = Duration::from_secs(3);
 struct Storage {
     saved: Mutex<Vec<u8>>,
     fail_marker: AtomicBool,
+    fail_create: AtomicBool,
+    fail_progressive: AtomicBool,
     fail_final: AtomicBool,
     final_started: Semaphore,
     final_gate: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl Storage {
+    fn check_recovery_save(&self, snapshot: &RegistrySnapshot) -> Result<(), PersistenceError> {
+        if snapshot
+            .namespaces
+            .iter()
+            .any(|ns| ns.labels.contains_key("rhaf.lifecycle/intent"))
+            && self.fail_create.load(Ordering::Relaxed)
+        {
+            return Err(PersistenceError::Coordination(
+                "creation intent save failed".into(),
+            ));
+        }
+        if snapshot
+            .namespaces
+            .iter()
+            .any(|ns| ns.name == "owned-progressive")
+            && self.fail_progressive.swap(false, Ordering::Relaxed)
+        {
+            return Err(PersistenceError::Coordination(
+                "progressive repair save failed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn new() -> Self {
         Self {
             saved: Mutex::new(b"{}".to_vec()),
             fail_marker: AtomicBool::new(false),
+            fail_create: AtomicBool::new(false),
+            fail_progressive: AtomicBool::new(false),
             fail_final: AtomicBool::new(false),
             final_started: Semaphore::new(0),
             final_gate: Mutex::default(),
@@ -47,6 +75,7 @@ impl PersistenceBackend for Storage {
 
     fn save(&self, snapshot: &RegistrySnapshot) -> Result<(), PersistenceError> {
         let conventional = snapshot.namespaces.iter().find(|ns| ns.name == "owned-all");
+        self.check_recovery_save(snapshot)?;
         if conventional.is_some_and(|ns| {
             ns.labels
                 .get("rhaf.lifecycle/state")
@@ -361,5 +390,68 @@ async fn assert_foreign_namespace_conflicts(
             .try_remove_namespace("owned-progressive")
             .map_err(anyhow::Error::msg)?
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn creation_retries_after_intent_save_fails() -> Result<()> {
+    let storage = Arc::new(Storage::new());
+    let registry = RuntimeRegistry::with_persistence(storage.clone());
+    let service = service_with_registry(registry.clone());
+    let request = r#"{"name":"managed","namespaceBase":"owned","address":"http://127.0.0.1:1/mcp","labels":{"a":"1","b":"2"}}"#;
+    storage.fail_create.store(true, Ordering::Relaxed);
+    let response = dispatch(&service, "POST", COLLECTION, Some(request)).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(registry.get_forward("managed").is_none());
+    let response = dispatch(&service, "GET", ITEM, None).await;
+    let before: Response<Forward> = serde_json::from_slice(response.body())?;
+
+    storage.fail_create.store(false, Ordering::Relaxed);
+    let different = request.replace(":1/mcp", ":2/mcp");
+    let response = dispatch(&service, "POST", COLLECTION, Some(&different)).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let response = dispatch(&service, "POST", COLLECTION, Some(request)).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let after: Response<Forward> = serde_json::from_slice(response.body())?;
+    assert_eq!(before.data.registration_id, after.data.registration_id);
+    assert!(matches!(after.data.state, LifecycleState::Active));
+    assert_eq!(storage.load()?.forwards.len(), 1);
+    assert_eq!(
+        dispatch(&service, "POST", COLLECTION, Some(request))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn optional_progressive_save_failure_preserves_conventional_registration() -> Result<()> {
+    let storage = Arc::new(Storage::new());
+    let registry = RuntimeRegistry::with_persistence(storage.clone());
+    setup(&registry).await?;
+    registry
+        .try_remove_namespace("owned-progressive")
+        .map_err(anyhow::Error::msg)?;
+    registry.flush_persistence(WAIT)?;
+
+    let registry = RuntimeRegistry::with_persistence(storage.clone());
+    registry.load_persisted();
+    let service = service_with_registry(registry.clone());
+    let lifecycle = &service.forwards.lifecycle;
+    lifecycle.recover(&service.forwards.broker, None).await?;
+    storage.fail_progressive.store(true, Ordering::Relaxed);
+    lifecycle.repair_presentation().await;
+    assert!(registry.get_namespace("owned-progressive").is_none());
+    registry.flush_persistence(WAIT)?;
+    assert!(!storage.fail_progressive.load(Ordering::Relaxed));
+    let forward = registry
+        .get_forward("managed")
+        .context("missing conventional forward")?;
+    rhaf_portal_core::lifecycle::validate_refresh(&registry, &forward)?;
+    let response = dispatch(&service, "GET", ITEM, None).await;
+    let view: Response<Forward> = serde_json::from_slice(response.body())?;
+    assert!(matches!(view.data.state, LifecycleState::Active));
+    assert_eq!(view.data.address, forward.address);
     Ok(())
 }

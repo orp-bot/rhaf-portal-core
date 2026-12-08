@@ -37,6 +37,7 @@ impl Lifecycle {
         let mut guard = self.commit_guard().await;
         if matches!(result, Ok(true)) {
             guard.deletions.remove(name);
+            guard.unconfirmed_creates.remove(&view.registration_id);
             view.state = LifecycleState::Deleted;
             view.available = None;
             view.message = None;

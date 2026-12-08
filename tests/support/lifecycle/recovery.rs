@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use reqwest::Method;
 use serde_json::{Value, json};
 use wanaku_types::persistence::RegistrySnapshot;
+use wanaku_types::registry::NamespaceEntry;
 
 use super::{Harness, ITEM, lifecycle_request};
 use crate::support::{Expected, http::names};
@@ -31,32 +32,34 @@ impl Harness {
         Box::pin(self.verify_cleanup_recovery(deleting, "deleting")).await
     }
 
-    fn install_intent_snapshot(&self) -> Result<()> {
+    fn install_intent_snapshot(&self) -> Result<String> {
         let mut snapshot = self.lifecycle_snapshot()?;
-        let mut forward = snapshot
+        let index = snapshot
             .forwards
-            .pop()
+            .iter()
+            .position(|forward| forward.name == "managed-fixture")
             .context("missing persisted forward")?;
+        let mut forward = snapshot.forwards.remove(index);
         forward.namespace = None;
+        forward.available = false;
         forward.server_info = None;
         forward.status_message = None;
         forward
             .labels
             .retain(|key, _| !key.starts_with("rhaf.lifecycle/"));
-        set_state(&mut snapshot, "registering");
         snapshot
             .namespaces
             .retain(|entry| entry.name != PROGRESSIVE);
-        let conventional = snapshot
-            .namespaces
-            .iter_mut()
-            .find(|entry| entry.name == "managed-all")
-            .context("missing conventional namespace")?;
-        conventional.labels.insert(
-            "rhaf.lifecycle/intent".to_owned(),
-            serde_json::to_string(&forward)?,
-        );
-        self.save_json("data/registry.json", &snapshot)
+        let labels = &mut conventional_marker(&mut snapshot)?.labels;
+        let intent = serde_json::to_string(&forward)?;
+        labels.insert(STATE.to_owned(), "registering".to_owned());
+        labels.insert("rhaf.lifecycle/intent".to_owned(), intent);
+        let id = labels
+            .get("rhaf.lifecycle/registration-id")
+            .cloned()
+            .context("missing persisted registration ID")?;
+        self.save_json("data/registry.json", &snapshot)?;
+        Ok(id)
     }
 
     async fn verify_resumed_registration(&self, created: &Value) -> Result<()> {
@@ -128,18 +131,38 @@ impl Harness {
     }
 
     pub async fn verify_presentation_recovery(&self, expected: &Expected) -> Result<()> {
+        self.verify_healthy_intent_replay().await?;
         self.verify_published_registration_recovery().await?;
         self.verify_missing_namespace_repair().await?;
         self.verify_foreign_namespace_preservation(expected).await
     }
 
+    async fn verify_healthy_intent_replay(&self) -> Result<()> {
+        let id = self.install_intent_snapshot()?;
+        for log in ["lifecycle-intent-replay.log", "lifecycle-after-replay.log"] {
+            let core = self.start_core(log).await?;
+            let reply = self.lifecycle_request(Method::GET, ITEM, None).await?;
+            ensure!(
+                reply.status == 200,
+                "registration retrieval failed: {}",
+                reply.body
+            );
+            let forward = &reply.body["data"];
+            ensure!(
+                forward["registrationId"] == id,
+                "replay changed registration ID"
+            );
+            ensure!(forward["state"] == "active" && forward["available"] == true);
+            self.verify_lifecycle_persistence(forward)?;
+            self.verify_conventional_after_repair().await?;
+            core.stop().await?;
+        }
+        Ok(())
+    }
+
     async fn verify_published_registration_recovery(&self) -> Result<()> {
         let mut snapshot = self.lifecycle_snapshot()?;
-        let marker = snapshot
-            .namespaces
-            .iter_mut()
-            .find(|entry| entry.name == "managed-all")
-            .context("missing conventional marker")?;
+        let marker = conventional_marker(&mut snapshot)?;
         marker
             .labels
             .insert(STATE.to_owned(), "registering".to_owned());
@@ -229,6 +252,15 @@ impl Harness {
         format!("http://{}/managed-all/mcp", self.mcp)
     }
 }
+
+fn conventional_marker(snapshot: &mut RegistrySnapshot) -> Result<&mut NamespaceEntry> {
+    snapshot
+        .namespaces
+        .iter_mut()
+        .find(|entry| entry.name == "managed-all")
+        .context("missing conventional marker")
+}
+
 fn set_state(snapshot: &mut RegistrySnapshot, state: &str) {
     for entry in &mut snapshot.namespaces {
         if matches!(entry.name.as_str(), "managed-all" | PROGRESSIVE) {

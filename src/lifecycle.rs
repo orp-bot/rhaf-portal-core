@@ -4,7 +4,7 @@ mod write;
 
 pub use write::{WriteError, WriteMode, WriteOutcome};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use rhaf_api::models::{CredentialBindings, Forward, LifecycleState};
@@ -37,6 +37,7 @@ pub struct Lifecycle {
 #[derive(Default)]
 pub struct Reservations {
     deletions: HashMap<String, delete::PendingDeletion>,
+    unconfirmed_creates: HashSet<String>,
 }
 
 impl Reservations {
@@ -97,14 +98,16 @@ impl Lifecycle {
 
     /// Reserve a forward and its namespace pair before contacting the upstream.
     pub async fn reserve(&self, forward: &str, base: &str) -> Result<Registration, LifecycleError> {
-        self.reserve_with_intent(forward, base, None).await
+        let guard = self.commit_guard().await;
+        self.reserve_with_intent(forward, base, None, &guard)
     }
 
-    async fn reserve_with_intent(
+    fn reserve_with_intent(
         &self,
         forward: &str,
         base: &str,
         intent: Option<String>,
+        guard: &Reservations,
     ) -> Result<Registration, LifecycleError> {
         if forward.is_empty() {
             return Err(LifecycleError::InvalidForward);
@@ -117,7 +120,6 @@ impl Lifecycle {
             base: base.to_owned(),
             id: Uuid::new_v4().to_string(),
         };
-        let guard = self.commit_guard().await;
         if guard.deletions.contains_key(forward)
             || guard
                 .deletions
