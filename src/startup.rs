@@ -804,6 +804,7 @@ mod lifecycle_bootstrap_tests {
 #[cfg(test)]
 mod handler_restart_tests {
     use std::path::Path;
+    use std::time::Duration;
 
     use anyhow::Result;
     use praxis_core::config::Config;
@@ -905,6 +906,8 @@ mod handler_restart_tests {
             std::fs::create_dir(path.join("registry.json"))?;
         }
         activate_app(&app, &persistence, seed)?;
+        // Model an orderly shutdown before the next boot reads the snapshots.
+        app.registry.flush_persistence(Duration::from_secs(10))?;
         Ok(app)
     }
 }
