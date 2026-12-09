@@ -107,7 +107,9 @@ jobs:
           archive="rhaf-portal-core-${VERSION}-${PLATFORM}"
           mkdir -p "dist/$archive"
           install -m 0755 target/release/rhaf-portal-core "dist/$archive/rhaf-portal-core"
-          cp LICENSE README.md "dist/$archive/"
+          cp -r LICENSE README.md Cargo.toml docs "dist/$archive/"
+          mkdir -p "dist/$archive/crates/rhaf-api"
+          cp crates/rhaf-api/openapi.json "dist/$archive/crates/rhaf-api/"
           tar -C dist -czf "dist/$archive.tar.gz" "$archive"
           rm -rf "dist/$archive"
 
