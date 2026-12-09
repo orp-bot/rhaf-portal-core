@@ -22,8 +22,13 @@ endpoint is `http://127.0.0.1:8081/default/mcp`.
 - [Operations](docs/operations.md) for listener security, governance, persistence, health checks, and shutdown.
 - [Progressive tools](docs/progressive-tools.md) to build, attach, and register the progressive tool component.
 - [Testing](docs/testing.md) for workspace checks and the external MCP fixture.
-- [Containers and releases](docs/containers-and-releases.md) for image builds, manifest publication, CI, and releases.
+- [Containers and releases](docs/containers-and-releases.md) for image builds and manifest publication.
 - [API contracts](docs/api-contracts.md) for RHAF and Wanaku management schemas.
+
+## Releases
+
+See the [maintainer guide](docs/releasing.md) for CI and publication procedures
+and [GitHub Releases](https://github.com/rhaf-ai/rhaf-portal-core/releases) for release notes.
 
 ## License
 
