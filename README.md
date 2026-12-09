@@ -12,7 +12,8 @@ Debian/Ubuntu and Fedora/RHEL unless the table specifies another platform.
 | --- | --- | --- | --- |
 | Rust and Cargo | 1.96.0 | Build, run from source, workspace tests, container build tasks, WASM, integration tests | Install [rustup](https://rustup.rs/). Run `rustup toolchain install 1.96.0 --profile minimal`. The repository selects this toolchain in [rust-toolchain.toml](rust-toolchain.toml). |
 | rustfmt and Clippy | From the Rust 1.96.0 toolchain | Build checks | Run `rustup component add rustfmt clippy`. The toolchain file selects both components. |
-| C/C++ compiler and linker | System version | Build, run from source, workspace tests, container build tasks, WASM precompilation, integration tests | Install `build-essential` on Debian/Ubuntu or `gcc` and `gcc-c++` on Fedora/RHEL. On macOS, run `xcode-select --install`. |
+| Host linker for Rust | System version | Native Rust builds, including the Cargo container task launcher and WASM precompiler | Install `gcc` and `libc6-dev` on Debian/Ubuntu or `gcc` and `glibc-devel` on Fedora/RHEL for the default `cc` linker driver and system libraries. On macOS, run `xcode-select --install`. |
+| C/C++ compiler | System version | Native Core build | Install `build-essential` on Debian/Ubuntu or `gcc` and `gcc-c++` on Fedora/RHEL. On macOS, use the Xcode Command Line Tools. |
 | CMake | System version | Native Core build | Install `cmake` with your package manager. |
 | Make | System version | Native Core build | Install `make` with your package manager. On macOS, use the Xcode Command Line Tools. |
 | pkg-config | System version | Native Core build | Install `pkg-config` on Debian/Ubuntu or `pkgconf-pkg-config` on Fedora/RHEL. On macOS, install `pkgconf` with Homebrew. |
@@ -31,11 +32,18 @@ Debian/Ubuntu and Fedora/RHEL unless the table specifies another platform.
 | curl | 7.76.0 or later for `--fail-with-body` | Run the progressive tools example | Install `curl` with your package manager. |
 | JReleaser | 1.26.0 | Publish releases in CI | The release and early-access workflows install it through the JReleaser action. |
 | jq | CI runner version | Validate release versions in CI | Use the copy included on the CI runner. |
+| Bash | CI runner version | Run release and early-access scripts in CI | Use the copy included on the CI runner. |
+| `tar` and `gzip` | CI runner versions | Package release archives in CI | Use the copies included on the CI runner. |
+| `cp` and `rm` | CI runner versions | Stage release files and remove the staging directory in CI | Use the copies included on the CI runner. |
+| Lychee | 0.24.2 | Check links in CI | The link workflow installs it through `lychee-action` v2.9.0. |
+| `markdownlint-cli2` | 0.24.2 | Lint Markdown in CI | The link workflow runs the copy bundled with `markdownlint-cli2-action` v25.1.0. |
 
 The native Core build requirements also apply when `cargo run` or
 `cargo test` builds Core, and when you precompile the WASM component.
-The [Containerfile](Containerfile) installs the native Core build requirements
-in its UBI 10.1 builder and the OpenSSL runtime libraries in UBI 10.1 Minimal.
+Cargo links the container task launcher on the host. The
+[Containerfile](Containerfile) installs the C/C++ compilers and other native
+Core build requirements in its UBI 10.1 builder. It installs the OpenSSL
+runtime libraries in UBI 10.1 Minimal.
 
 ## Quick start
 
