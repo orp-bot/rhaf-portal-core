@@ -162,10 +162,7 @@ fn documented_examples_match_the_published_contract() -> TestResult {
     let docs = include_str!("../../../docs/api-contracts.md");
 
     for (heading, path, method, status, example) in DOCUMENTED_EXAMPLES {
-        let (_, section) = docs
-            .split_once(&format!("### {heading}\n"))
-            .ok_or_else(|| format!("missing section {heading}"))?;
-        let section = section.split("\n##").next().unwrap_or_default();
+        let section = documented_section(docs, heading, method, path)?;
         let operation = &document["paths"][path][method];
         validate_documented_request(&document, operation, section, heading)?;
         assert!(
@@ -191,6 +188,29 @@ fn documented_examples_match_the_published_contract() -> TestResult {
         );
     }
     Ok(())
+}
+
+fn documented_section<'a>(
+    docs: &'a str,
+    heading: &str,
+    method: &str,
+    path: &str,
+) -> Result<&'a str, String> {
+    let (_, section) = docs
+        .split_once(&format!("### {heading}\n"))
+        .ok_or_else(|| format!("missing section {heading}"))?;
+    let section = section.split("\n##").next().unwrap_or_default();
+    let command = fenced_block(section, "bash")?;
+    let method = method.to_ascii_uppercase();
+    let path = path.replace("{name}", "jolokia");
+    let expected = format!("curl --include --request {method} http://core.example.test:8080{path}");
+    let invocation = command
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(" \\");
+    assert_eq!(invocation, expected, "{heading} curl method and URL");
+    Ok(section)
 }
 
 fn validate_documented_request(

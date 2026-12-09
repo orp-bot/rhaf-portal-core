@@ -188,10 +188,34 @@ HTTP `200`
 }
 ```
 
+### Prepare the deletion fixture
+
+Run the create and replace examples on a disposable Core instance. After
+replacement succeeds, stop Core and wait for shutdown to finish. Set
+`data_dir` to the directory you passed to Core with `--data-dir`.
+
+Use `jq` to add an ownerless, non-WASM tool named `cleanup-blocker` to the
+persisted `jolokia-all` namespace. Keep the forward and its reservations in
+the snapshot.
+
+```bash
+jq '.tools += [{
+  "name": "cleanup-blocker",
+  "description": "Deletion fixture",
+  "type": "mcp-forward",
+  "uri": "https://mcp.example.test/mcp",
+  "inputSchema": {},
+  "namespace": "jolokia-all"
+}]' "$data_dir/registry.json" > "$data_dir/registry-fixture.json" &&
+  mv "$data_dir/registry-fixture.json" "$data_dir/registry.json"
+```
+
+Restart Core with the same data directory. Keep the MCP endpoint reachable.
+
 ### Start forward deletion
 
-Send DELETE to remove the registration. This example assumes an unrelated
-record in the conventional namespace blocks cleanup. The request has no body.
+Send DELETE to remove the registration. The fixture tool blocks namespace
+cleanup, so Core returns 202. The request has no body.
 
 ```bash
 curl --include --request DELETE http://core.example.test:8080/api/rhaf/v1/forwards/jolokia
@@ -218,10 +242,18 @@ HTTP `202`
 }
 ```
 
+### Remove the blocking tool
+
+Remove the fixture tool with the raw Wanaku management API. The request has
+no body. Wait for HTTP 200 before you retry forward deletion.
+
+```bash
+curl --include --request DELETE 'http://core.example.test:8080/api/v1/tools/cleanup-blocker?namespace=jolokia-all'
+```
+
 ### Complete forward deletion
 
-Remove the blocking record through the [raw management API](#raw-wanaku-management-apis).
-Then repeat DELETE. The request has no body.
+Repeat DELETE after the raw tool removal succeeds. The request has no body.
 
 ```bash
 curl --include --request DELETE http://core.example.test:8080/api/rhaf/v1/forwards/jolokia
