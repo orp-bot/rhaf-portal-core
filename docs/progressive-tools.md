@@ -66,12 +66,11 @@ For a native process, start Core from the repository root:
 cargo run --locked -- --data-dir "$demo_dir/data" --rhaf-config "$demo_dir/rhaf.yaml"
 ```
 
-For a Linux Docker deployment, follow the [container image build instructions](containers-and-releases.md#build-and-run-the-container-image).
+For a Linux deployment with rootful Docker, follow the [container image build instructions](containers-and-releases.md#build-and-run-the-container-image).
 
-Use the tag printed by `cargo build-image` in the run command. This example
-uses the x86_64 tag and rootful Docker. Give the image's runtime user
-(UID 1001, GID 0) write access to the data directory. Mount the component and
-settings read-only.
+Replace `<arch>` with the architecture in the tag shown in the build output.
+Give the image runtime user (UID 1001, GID 0) write access to the data directory.
+Mount the component and settings read-only.
 
 ```bash
 sudo chown 1001:0 "$demo_dir/data"
@@ -80,7 +79,7 @@ docker run --rm \
   --mount "type=bind,src=$demo_dir/components,dst=/opt/rhaf/components,readonly" \
   --mount "type=bind,src=$demo_dir/rhaf.yaml,dst=/etc/rhaf-portal/rhaf.yaml,readonly" \
   --mount "type=bind,src=$demo_dir/data,dst=/var/lib/rhaf-portal" \
-  localhost/rhaf-portal-core:dev-x86_64 \
+  'localhost/rhaf-portal-core:dev-<arch>' \
   --management-listen 0.0.0.0:8080 --mcp-listen 0.0.0.0:8081 \
   --data-dir /var/lib/rhaf-portal --rhaf-config /etc/rhaf-portal/rhaf.yaml
 ```

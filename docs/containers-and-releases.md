@@ -6,33 +6,33 @@ The multi-stage `Containerfile` uses Red Hat UBI 10.1 to build the binary and
 UBI 10.1 Minimal to run it as a non-root user. The image includes the OpenSSL
 runtime libraries and starts the embedded runtime.
 
-Build with Docker or Podman:
+The build adds the native architecture suffix (`-x86_64` or `-aarch64`) to the tag.
+Replace `<arch>` in the run commands with the architecture shown in the build output.
+
+The build uses Docker when `docker version` succeeds. Otherwise, it uses Podman.
+Use the tool shown in the build output to run the image.
+
+Build the image:
 
 ```bash
 cargo build-image --tag localhost/rhaf-portal-core:dev
 ```
 
-Run the image with Docker when Docker is installed:
+If the build uses Docker, run:
 
 ```bash
-docker run --rm localhost/rhaf-portal-core:dev-aarch64 --version
+docker run --rm 'localhost/rhaf-portal-core:dev-<arch>' --version
 ```
 
-If Docker is not installed, run the image with Podman:
+If the build uses Podman, run:
 
 ```bash
-podman run --rm localhost/rhaf-portal-core:dev-aarch64 --version
+podman run --rm 'localhost/rhaf-portal-core:dev-<arch>' --version
 ```
 
 Mount a writable data directory to retain state. Set the listener addresses to
 `0.0.0.0:8080` and `0.0.0.0:8081` inside the container when you publish these
 ports. Publish management only through the [authenticated proxy boundary](operations.md#secure-management-and-forward-credentials).
-
-Use `-x86_64` on an Intel or AMD host. The build command adds the native
-architecture suffix. Docker takes precedence when `docker version` succeeds;
-otherwise the build uses Podman. A stopped Docker daemon or missing socket
-permission therefore selects Podman. Use the tool shown in the build output to
-run the image.
 
 ## Publish a multi-architecture image
 
