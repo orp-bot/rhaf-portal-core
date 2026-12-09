@@ -25,6 +25,11 @@ endpoint is `http://127.0.0.1:8081/default/mcp`.
 - [Containers and releases](docs/containers-and-releases.md) for image builds, manifest publication, CI, and releases.
 - [API contracts](docs/api-contracts.md) for RHAF and Wanaku management schemas.
 
+## Contributing and security
+
+See the [contribution guide](CONTRIBUTING.md) for local checks and the pull request
+process. Use the [security policy](SECURITY.md) to report a vulnerability privately.
+
 ## License
 
 [Apache License 2.0](LICENSE).
