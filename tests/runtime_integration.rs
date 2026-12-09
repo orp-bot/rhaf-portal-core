@@ -86,3 +86,34 @@ fn nested_json_boolean_is_distinct_from_number() {
     assert_eq!(expected, json!({"metadata": {"samples": [1, false]}}));
     assert_ne!(expected, json!({"metadata": {"samples": [1, 0]}}));
 }
+
+#[tokio::test]
+async fn wasm_handler_attachment_replacement_removal_and_restart() -> Result<()> {
+    Harness::management_only()?.verify_handler_lifecycle().await
+}
+
+#[tokio::test]
+#[ignore = "requires RHAF_MCP_FIXTURE_JAR and RHAF_MCP_FIXTURE_REVISION"]
+async fn wasm_handler_survives_forward_refresh_and_removal() -> Result<()> {
+    let harness = Harness::from_env()?;
+    std::fs::write(harness.config(), "tool_handlers: []\n")?;
+    let fixture = harness.start_fixture().await?;
+    let core = harness.start_core("handler-refresh.log").await?;
+    harness.verify_handler_after_forward_refresh().await?;
+    harness
+        .verify_generated_bindings_after_replacement()
+        .await?;
+    core.stop().await?;
+    let core = harness.start_core("managed-handler-restart.log").await?;
+    harness.verify_generated_search().await?;
+    core.stop().await?;
+    fixture.stop().await
+}
+
+#[tokio::test]
+#[ignore = "requires RHAF_MCP_FIXTURE_JAR and RHAF_MCP_FIXTURE_REVISION"]
+async fn wasm_handler_dispatch_enforces_target_policy_and_brokers_credentials() -> Result<()> {
+    Harness::from_env()?
+        .verify_credential_bound_handler_dispatch()
+        .await
+}

@@ -1,5 +1,6 @@
 mod forward_logs;
 mod governance;
+mod handlers;
 pub mod http;
 mod lifecycle;
 mod management;
@@ -75,7 +76,7 @@ impl Harness {
     pub fn data_dir(&self) -> PathBuf {
         self.evidence.join("data")
     }
-    fn config(&self) -> PathBuf {
+    pub fn config(&self) -> PathBuf {
         self.evidence.join("wanaku.yaml")
     }
     fn management_url(&self, path: &str) -> String {

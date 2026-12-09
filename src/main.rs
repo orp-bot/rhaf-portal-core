@@ -50,7 +50,7 @@ fn run(
     let management = startup::bind_management(args.management_listen)?;
     let (resources, persistence, snapshot) = startup::resources(&args.data_dir)?;
     startup::validate_lifecycle_bootstrap(bootstrap.as_ref(), &snapshot)?;
-    let (app, forwards) = startup::assemble_app(
+    let (app, forwards, handler_seed) = startup::assemble_app(
         wanaku_server::app::AppSettings {
             pipeline,
             wanaku_config: bootstrap.as_ref(),
@@ -60,7 +60,7 @@ fn run(
         resources,
         &snapshot,
     )?;
-    persistence.activate(&app.registry)?;
+    startup::activate_app(&app, &persistence, handler_seed)?;
     let lifecycle = rhaf_portal_core::lifecycle::Lifecycle::new(app.registry.clone());
     startup::recover(&app, &lifecycle, &snapshot, forwards)?;
     drop(snapshot);

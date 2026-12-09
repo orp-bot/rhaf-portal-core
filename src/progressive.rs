@@ -5,6 +5,9 @@ use clap::Subcommand;
 use serde_json::{Value, json};
 use wanaku_types::registry::validate_namespace_name;
 
+pub const GENERATED_OWNER: &str = "rhaf.lifecycle/generated-binding";
+pub const GENERATED_TEMPLATE: &str = "progressive";
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Print three Wanaku handler definitions as JSON.
@@ -42,6 +45,7 @@ fn bindings(base: &str, component: &str, maximum: NonZeroU64) -> [Value; 3] {
             "tool": {
                 "name": name, "description": description, "uri": format!("wasm:{progressive}/{name}"),
                 "type": "wasm", "inputSchema": schema, "namespace": progressive,
+                "labels": { (GENERATED_OWNER): GENERATED_TEMPLATE },
             },
             "path": component,
             "allowed_namespaces": allowed,

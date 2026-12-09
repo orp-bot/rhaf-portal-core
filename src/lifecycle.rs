@@ -2,7 +2,7 @@ mod delete;
 mod recovery;
 mod write;
 
-pub use write::{WriteError, WriteMode, WriteOutcome};
+pub use write::{WriteError, WriteMode, WriteOutcome, wait_for_persistence};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -46,10 +46,37 @@ impl Reservations {
     }
 
     pub fn protects_namespace(&self, registry: &RuntimeRegistry, name: &str) -> bool {
+        self.namespace_deletion_pending(name) || protects_namespace(registry, name)
+    }
+
+    fn namespace_deletion_pending(&self, name: &str) -> bool {
         self.deletions.values().any(|deletion| {
             deletion.view.conventional_namespace == name
                 || deletion.view.progressive_namespace == name
-        }) || protects_namespace(registry, name)
+        })
+    }
+
+    /// Resolve an active concrete pair before attaching a facade or virtual scope.
+    pub fn active_progressive_registration(
+        &self,
+        registry: &RuntimeRegistry,
+        name: &str,
+    ) -> Option<Registration> {
+        if self.namespace_deletion_pending(name) {
+            return None;
+        }
+        let registration = Registration::for_progressive_namespace(registry, name)?;
+        [
+            registration.conventional_namespace(),
+            registration.progressive_namespace(),
+        ]
+        .iter()
+        .all(|name| {
+            registration
+                .owned_namespace(registry, name)
+                .is_ok_and(|namespace| label(&namespace.labels, STATE) == Some(ACTIVE))
+        })
+        .then_some(registration)
     }
 }
 
@@ -158,6 +185,14 @@ impl Lifecycle {
 }
 
 impl Registration {
+    /// Resolve the reservation that owns a concrete progressive namespace.
+    pub fn for_progressive_namespace(registry: &RuntimeRegistry, namespace: &str) -> Option<Self> {
+        let entry = registry.get_namespace(namespace)?;
+        let registration = Self::lookup(registry, reservation_owner(&entry)?).ok()??;
+        registration.owned_namespace(registry, namespace).ok()?;
+        (registration.progressive_namespace() == namespace).then_some(registration)
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
