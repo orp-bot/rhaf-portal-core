@@ -5,6 +5,8 @@ It uses Wanaku's `utoipa` pattern: Rust types derive `ToSchema`, and
 `utoipa::path` declarations define the operations. The management wrapper
 serves the schema and routes management requests.
 
+See the [glossary](glossary.md) for Core terminology.
+
 The management listener serves the RHAF schema at
 `/api/rhaf/v1/openapi.json`. The upstream schema stays at `/openapi.json`.
 Unknown RHAF paths return 404. Unsupported methods on reserved RHAF paths return

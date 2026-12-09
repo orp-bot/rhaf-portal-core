@@ -24,6 +24,7 @@ endpoint is `http://127.0.0.1:8081/default/mcp`.
 - [Testing](docs/testing.md) for workspace checks and the external MCP fixture.
 - [Containers and releases](docs/containers-and-releases.md) for image builds, manifest publication, CI, and releases.
 - [API contracts](docs/api-contracts.md) for RHAF and Wanaku management schemas.
+- [Glossary](docs/glossary.md) for Core terminology.
 
 ## License
 
