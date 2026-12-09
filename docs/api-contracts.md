@@ -108,6 +108,164 @@ an identity.
 
 See the [registration identity decision record](decisions/registration-identity.md).
 
+## Forward request and response examples
+
+Replace `http://core.example.test:8080` with the URL of your management
+listener. Use a reachable MCP endpoint in place of
+`https://mcp.example.test/mcp`. The examples show an opaque sample
+registration ID.
+
+### Create a forward
+
+Send the desired configuration to register `jolokia`.
+
+```bash
+curl --include --request POST http://core.example.test:8080/api/rhaf/v1/forwards \
+  --json '{
+  "name": "jolokia",
+  "namespaceBase": "jolokia",
+  "address": "https://mcp.example.test/mcp",
+  "labels": {},
+  "credentialBindings": {}
+}'
+```
+
+HTTP `201`
+
+```json
+{
+  "data": {
+    "address": "https://mcp.example.test/mcp",
+    "available": true,
+    "conventionalNamespace": "jolokia-all",
+    "credentialBindings": {},
+    "labels": {},
+    "message": null,
+    "name": "jolokia",
+    "namespaceBase": "jolokia",
+    "progressiveNamespace": "jolokia-progressive",
+    "registrationId": "registration-123",
+    "state": "active"
+  },
+  "error": null
+}
+```
+
+### Replace a forward
+
+Use the item URL and send the complete desired configuration to reapply it.
+Keep the name and namespace base the same. The registration ID stays the same.
+
+```bash
+curl --include --request PUT http://core.example.test:8080/api/rhaf/v1/forwards/jolokia \
+  --json '{
+  "name": "jolokia",
+  "namespaceBase": "jolokia",
+  "address": "https://mcp.example.test/mcp",
+  "labels": {},
+  "credentialBindings": {}
+}'
+```
+
+HTTP `200`
+
+```json
+{
+  "data": {
+    "address": "https://mcp.example.test/mcp",
+    "available": true,
+    "conventionalNamespace": "jolokia-all",
+    "credentialBindings": {},
+    "labels": {},
+    "message": null,
+    "name": "jolokia",
+    "namespaceBase": "jolokia",
+    "progressiveNamespace": "jolokia-progressive",
+    "registrationId": "registration-123",
+    "state": "active"
+  },
+  "error": null
+}
+```
+
+### Start forward deletion
+
+Send DELETE to remove the registration. This example assumes an unrelated
+record in the conventional namespace blocks cleanup. The request has no body.
+
+```bash
+curl --include --request DELETE http://core.example.test:8080/api/rhaf/v1/forwards/jolokia
+```
+
+HTTP `202`
+
+```json
+{
+  "data": {
+    "address": "https://mcp.example.test/mcp",
+    "available": true,
+    "conventionalNamespace": "jolokia-all",
+    "credentialBindings": {},
+    "labels": {},
+    "message": null,
+    "name": "jolokia",
+    "namespaceBase": "jolokia",
+    "progressiveNamespace": "jolokia-progressive",
+    "registrationId": "registration-123",
+    "state": "deleting"
+  },
+  "error": null
+}
+```
+
+### Complete forward deletion
+
+Remove the blocking record through the [raw management API](#raw-wanaku-management-apis).
+Then repeat DELETE. The request has no body.
+
+```bash
+curl --include --request DELETE http://core.example.test:8080/api/rhaf/v1/forwards/jolokia
+```
+
+HTTP `200`
+
+```json
+{
+  "data": {
+    "address": "https://mcp.example.test/mcp",
+    "available": null,
+    "conventionalNamespace": "jolokia-all",
+    "credentialBindings": {},
+    "labels": {},
+    "message": null,
+    "name": "jolokia",
+    "namespaceBase": "jolokia",
+    "progressiveNamespace": "jolokia-progressive",
+    "registrationId": "registration-123",
+    "state": "deleted"
+  },
+  "error": null
+}
+```
+
+### Read a missing forward
+
+Read the forward after deletion completes to see the error envelope. The request
+has no body.
+
+```bash
+curl --include --request GET http://core.example.test:8080/api/rhaf/v1/forwards/jolokia
+```
+
+HTTP `404`
+
+```json
+{
+  "data": null,
+  "error": "forward registration not found"
+}
+```
+
 ## Product catalog
 
 See [Operation status codes](#operation-status-codes) for the catalog read response.
@@ -125,6 +283,83 @@ Core returns `absent` if the catalog path is unset or the file is missing.
 A read error or an invalid entry makes the complete catalog `invalid`.
 Catalog reads do not register products, probe links, or report product
 availability.
+
+### Read a loaded catalog
+
+Read the catalog after Core starts with a valid catalog that contains the
+example product. The request has no body.
+
+```bash
+curl --include --request GET http://core.example.test:8080/api/rhaf/v1/catalog
+```
+
+HTTP `200`
+
+```json
+{
+  "data": {
+    "message": null,
+    "products": [
+      {
+        "displayName": "Jolokia",
+        "id": "jolokia",
+        "links": [
+          {
+            "label": "Documentation",
+            "url": "https://jolokia.example.test/"
+          }
+        ]
+      }
+    ],
+    "status": "loaded"
+  },
+  "error": null
+}
+```
+
+### Read an absent catalog
+
+Read the catalog after Core starts without a catalog path or with a path to a
+missing file. The request has no body.
+
+```bash
+curl --include --request GET http://core.example.test:8080/api/rhaf/v1/catalog
+```
+
+HTTP `200`
+
+```json
+{
+  "data": {
+    "message": null,
+    "products": [],
+    "status": "absent"
+  },
+  "error": null
+}
+```
+
+### Read an invalid catalog
+
+Read the catalog after Core starts with a catalog file that fails validation.
+The request has no body.
+
+```bash
+curl --include --request GET http://core.example.test:8080/api/rhaf/v1/catalog
+```
+
+HTTP `200`
+
+```json
+{
+  "data": {
+    "message": "Catalog validation failed",
+    "products": [],
+    "status": "invalid"
+  },
+  "error": null
+}
+```
 
 ## Raw Wanaku management APIs
 

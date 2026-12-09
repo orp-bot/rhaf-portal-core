@@ -129,3 +129,101 @@ fn http_url_schemas_accept_mixed_case_schemes_and_reject_credentials() -> TestRe
     }
     Ok(())
 }
+
+const FORWARDS: &str = "/api/rhaf/v1/forwards";
+const FORWARD: &str = "/api/rhaf/v1/forwards/{name}";
+const CATALOG: &str = "/api/rhaf/v1/catalog";
+const DOCUMENTED_EXAMPLES: [(&str, &str, &str, &str, &str); 8] = [
+    ("Create a forward", FORWARDS, "post", "201", "success"),
+    ("Replace a forward", FORWARD, "put", "200", "success"),
+    (
+        "Start forward deletion",
+        FORWARD,
+        "delete",
+        "202",
+        "pendingCleanup",
+    ),
+    (
+        "Complete forward deletion",
+        FORWARD,
+        "delete",
+        "200",
+        "completed",
+    ),
+    ("Read a loaded catalog", CATALOG, "get", "200", "loaded"),
+    ("Read an absent catalog", CATALOG, "get", "200", "absent"),
+    ("Read an invalid catalog", CATALOG, "get", "200", "invalid"),
+    ("Read a missing forward", FORWARD, "get", "404", "missing"),
+];
+
+#[test]
+fn documented_examples_match_the_published_contract() -> TestResult {
+    let document: Value = serde_json::from_str(include_str!("../openapi.json"))?;
+    let docs = include_str!("../../../docs/api-contracts.md");
+
+    for (heading, path, method, status, example) in DOCUMENTED_EXAMPLES {
+        let (_, section) = docs
+            .split_once(&format!("### {heading}\n"))
+            .ok_or_else(|| format!("missing section {heading}"))?;
+        let section = section.split("\n##").next().unwrap_or_default();
+        let operation = &document["paths"][path][method];
+        validate_documented_request(&document, operation, section, heading)?;
+        assert!(
+            section.contains(&format!("HTTP `{status}`")),
+            "{heading} status"
+        );
+
+        let response: Value = serde_json::from_str(fenced_block(section, "json")?)?;
+        let media = &operation["responses"][status]["content"]["application/json"];
+        validator(&document, &media["schema"])?
+            .validate(&response)
+            .map_err(|error| format!("{heading} response: {error}"))?;
+
+        // PUT re-applies the create configuration and retains the same identity.
+        let published = if method == "put" {
+            &document["paths"][FORWARDS]["post"]["responses"]["201"]["content"]["application/json"]
+        } else {
+            media
+        };
+        assert_eq!(
+            response, published["examples"][example]["value"],
+            "{heading}"
+        );
+    }
+    Ok(())
+}
+
+fn validate_documented_request(
+    document: &Value,
+    operation: &Value,
+    section: &str,
+    heading: &str,
+) -> TestResult {
+    let command = fenced_block(section, "bash")?;
+    if let Some((_, request)) = command.split_once("--json '") {
+        let (request, _) = request
+            .split_once('\'')
+            .ok_or_else(|| format!("unterminated request in {heading}"))?;
+        let request: Value = serde_json::from_str(request)?;
+        validator(
+            document,
+            &operation["requestBody"]["content"]["application/json"]["schema"],
+        )?
+        .validate(&request)
+        .map_err(|error| format!("{heading} request: {error}"))?;
+    } else {
+        assert!(
+            operation["requestBody"].is_null(),
+            "missing request in {heading}"
+        );
+    }
+    Ok(())
+}
+
+fn fenced_block<'a>(section: &'a str, language: &str) -> Result<&'a str, String> {
+    section
+        .split_once(&format!("```{language}\n"))
+        .and_then(|(_, block)| block.split_once("```"))
+        .map(|(content, _)| content)
+        .ok_or_else(|| format!("missing complete {language} block in {section}"))
+}

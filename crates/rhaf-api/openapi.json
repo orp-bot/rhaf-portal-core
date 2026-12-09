@@ -499,7 +499,7 @@
                             "links": [
                               {
                                 "label": "Documentation",
-                                "url": "https://jolokia.org/"
+                                "url": "https://jolokia.example.test/"
                               }
                             ]
                           }
@@ -724,7 +724,7 @@
                     "value": {
                       "data": {
                         "address": "https://mcp.example.test/mcp",
-                        "available": null,
+                        "available": true,
                         "conventionalNamespace": "jolokia-all",
                         "credentialBindings": {},
                         "labels": {},
@@ -822,7 +822,7 @@
                   "missing": {
                     "value": {
                       "data": null,
-                      "error": "Registration not found"
+                      "error": "forward registration not found"
                     }
                   }
                 },
