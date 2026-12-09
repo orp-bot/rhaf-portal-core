@@ -21,6 +21,7 @@ before you expose management access.
 
 - [Configuration](docs/configuration.md) for RHAF settings, Wanaku overrides, the product catalog, and virtual namespaces.
 - [Operations](docs/operations.md) for listener security, governance, persistence, health checks, and shutdown.
+- [Troubleshooting](docs/troubleshooting.md) for startup, management, and container errors.
 - [Progressive tools](docs/progressive-tools.md) to build, attach, and register the progressive tool component.
 - [Testing](docs/testing.md) for workspace checks and the external MCP fixture.
 - [Containers and releases](docs/containers-and-releases.md) for image builds, manifest publication, CI, and releases.
