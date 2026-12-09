@@ -17,8 +17,11 @@ cargo check-workspace-lints
 ```
 
 Add Rust tests and documentation for new features. Add or update a regression
-test for a bug fix when practical. Use the controlled MCP fixture to
-[verify runtime forwarding changes](README.md#verify-real-mcp-forwarding-with-the-external-fixture).
+test for a bug fix when practical.
+
+Run the [process integration check](README.md#verify-real-mcp-forwarding-with-the-external-fixture)
+with the controlled MCP fixture when you change runtime behavior such as MCP
+forwarding, startup, graceful shutdown, or persistence recovery.
 
 ## Name your branch and commits
 
