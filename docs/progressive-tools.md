@@ -155,11 +155,17 @@ replace dependent bindings before changing a concrete namespace to virtual in
 the bootstrap YAML.
 
 Point MCP clients to `http://127.0.0.1:8081/virtual-ns/example/mcp`. The virtual
-namespace exposes both members, subject to their configured policies. The
-guest's grants limit it to the namespaces needed by each tool. `search` also
+namespace exposes both members, subject to their configured policies. `search`
 reads its own definition to get the same maximum as its input schema.
-Use the virtual endpoint to give the progressive handler request scope for the
-conventional namespace. See the [progressive namespace authorization requirements](https://github.com/rhaf-ai/rhaf-portal-core/issues/20).
+
+The host allows a handler to access a namespace only when both the handler's
+grants and the MCP request scope include it. A request to the concrete
+progressive endpoint has scope only for `example-progressive`. Use the virtual
+endpoint with both namespaces as members so the handler can access tools in
+`example-all`. See [tracking issue #20](https://github.com/rhaf-ai/rhaf-portal-core/issues/20)
+for related work.
+
+<!-- When issue #20 closes, verify the scope description and remove the tracking link. -->
 
 List the tools to check for `example-progressive/search`,
 `example-progressive/describe`, and `example-progressive/invoke`. Call
