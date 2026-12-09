@@ -82,8 +82,9 @@ Deletion returns 202 while cleanup is pending and 200 after durable completion.
 A registration stays in `deleting` state until cleanup persistence is
 acknowledged. The `deleted` state means durable completion. Before that
 acknowledgment, neither GET nor list reports `deleted` or absence.
-A 404 response means confirmed absence. On persistence failure or timeout,
-deletion remains incomplete and Core retains the reserved base.
+A 404 response means confirmed absence. If persistence fails or times out, the
+API does not confirm that deletion is complete. Core retains the reserved base
+until cleanup persistence is acknowledged.
 
 If unrelated records or references prevent namespace removal, deletion stays
 pending. Configured credential binding definitions remain in place.
@@ -126,9 +127,10 @@ availability.
 The UI uses the raw forward routes `/api/v1/forwards` and
 `/api/v1/forwards/{name}`.
 
-Use the Wanaku revision pinned in [`Cargo.toml`](../Cargo.toml) when consuming
-the raw APIs. At that revision, see `server/src/openapi.rs` for the schema source
-and `ui/admin/openapi.json` for the consumer snapshot.
+Keep the upstream schema separate from the RHAF schema when consuming the raw
+APIs. Use the Wanaku revision pinned in [`Cargo.toml`](../Cargo.toml). At that
+revision, see `server/src/openapi.rs` for the schema source and
+`ui/admin/openapi.json` for the consumer snapshot.
 
 The upstream specification also describes operations that Core can restrict or
 disable. It does not establish permission to bypass the RHAF lifecycle for
@@ -144,8 +146,6 @@ During deletion, use raw DELETE to remove a blocking non-WASM tool, resource,
 or prompt with no forward owner.
 
 ## Implementation requirements
-
-Core must serve the upstream and RHAF schemas separately.
 
 Core must enforce schema constraints before it changes state. Core must
 validate string patterns, URL rules, and catalog ID uniqueness in addition to
