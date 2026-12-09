@@ -10,6 +10,7 @@ use clap::Parser;
 use praxis_core::config::Config;
 use rhaf_portal_core::lifecycle::Lifecycle;
 use wanaku_feature_audit::persistence::FileAuditPersistence;
+use wanaku_feature_tool_handler::config::HandlerDefinition;
 use wanaku_infra::credentials::CredentialBroker;
 use wanaku_infra::persistence::FilePersistence;
 use wanaku_server::app::{App, AppPersistence, AppResources, AppSettings};
@@ -25,11 +26,13 @@ use wanaku_types::registry::{
 const ASSEMBLY_ERROR: &str =
     "Wanaku application assembly failed; check bootstrap feature and pipeline configuration";
 
+type AssembledApp = (App, Vec<ForwardEntry>, Option<Vec<HandlerDefinition>>);
+
 pub fn assemble_app(
     settings: AppSettings<'_>,
     mut resources: AppResources,
     retained: &RegistrySnapshot,
-) -> Result<(App, Vec<ForwardEntry>)> {
+) -> Result<AssembledApp> {
     let mut forwards = retained.forwards.clone();
     for forward in &mut forwards {
         forward.is_static = false;
@@ -42,7 +45,7 @@ pub fn assemble_app(
         }
     }
     let handlers = resources.persistence.tool_handlers.as_deref();
-    let config = prepare_bootstrap(settings.wanaku_config, handlers, &forwards, retained)?;
+    let (config, seed) = prepare_bootstrap(settings.wanaku_config, handlers, &forwards, retained)?;
     if !retained.forwards.is_empty() {
         stage_retained_forwards(&mut resources.persistence);
     }
@@ -55,45 +58,106 @@ pub fn assemble_app(
     )
     .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
     restore_startup_forwards(&app, &forwards, retained)?;
-    Ok((app, forwards))
+    Ok((app, forwards, seed))
 }
+
+pub fn activate_app(
+    app: &App,
+    persistence: &crate::persistence::BootstrapPersistence,
+    seed: Option<Vec<HandlerDefinition>>,
+) -> Result<()> {
+    // Handler replacement saves synchronously. Publish the namespace registry first.
+    persistence.activate(&app.registry)?;
+    if let Some(definitions) = seed {
+        let body = serde_json::to_string(&definitions)?;
+        let headers = http::HeaderMap::new();
+        let context = wanaku_types::feature::HttpContext::new(
+            "PUT",
+            "/api/v1/tool-handlers",
+            None,
+            Some(&body),
+            &headers,
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let response = runtime.block_on(app.management.dispatch(&context));
+        ensure!(
+            response.status().is_success(),
+            "cannot activate bootstrap tool handlers"
+        );
+    }
+    Ok(())
+}
+
+type PreparedBootstrap = (Option<serde_yaml::Value>, Option<Vec<HandlerDefinition>>);
 
 fn prepare_bootstrap(
     config: Option<&serde_yaml::Value>,
     snapshot_path: Option<&Path>,
     forwards: &[ForwardEntry],
     retained: &RegistrySnapshot,
-) -> Result<Option<serde_yaml::Value>> {
+) -> Result<PreparedBootstrap> {
     let Some(config) = config else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let mut config = separate_forward_discovery(config, forwards, retained)?;
-    if config.get("tool_handlers").is_some() {
-        if snapshot_path
-            .map(Path::try_exists)
-            .transpose()?
-            .unwrap_or(false)
-        {
-            // The snapshot includes successful management changes, including removals.
-            config
-                .as_mapping_mut()
-                .context(ASSEMBLY_ERROR)?
-                .remove("tool_handlers");
-        } else {
-            validate_handler_bootstrap(&config, retained)?;
-        }
+    let saved = snapshot_path
+        .map(read_handler_snapshot)
+        .transpose()?
+        .flatten();
+    let seed = if let Some(saved) = saved {
+        validate_handler_namespaces(&config, &saved)?;
+        None
+    } else if config.get("tool_handlers").is_some() {
+        let definitions = bootstrap_entries(&config, "tool_handlers")?;
+        validate_handler_bootstrap(&definitions, retained)?;
+        validate_handler_namespaces(&config, &definitions)?;
+        Some(definitions)
+    } else {
+        None
+    };
+    config
+        .as_mapping_mut()
+        .context(ASSEMBLY_ERROR)?
+        .remove("tool_handlers");
+    Ok((Some(config), seed))
+}
+
+fn read_handler_snapshot(path: &Path) -> Result<Option<Vec<HandlerDefinition>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(
+            serde_json::from_slice(&bytes).context("invalid persisted handler configuration")?,
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("cannot read persisted handler configuration"),
     }
-    Ok(Some(config))
+}
+
+fn validate_handler_namespaces(
+    config: &serde_yaml::Value,
+    definitions: &[HandlerDefinition],
+) -> Result<()> {
+    let namespaces = bootstrap_entries::<NamespaceEntry>(config, "namespaces")?;
+    ensure!(
+        !namespaces
+            .iter()
+            .filter(|entry| entry.is_virtual())
+            .any(|entry| {
+                definitions.iter().any(|definition| {
+                    crate::management::handler_requires_namespace(definition, &entry.name)
+                })
+            }),
+        "bootstrap cannot make a namespace required by a tool handler virtual"
+    );
+    Ok(())
 }
 
 fn validate_handler_bootstrap(
-    config: &serde_yaml::Value,
+    definitions: &[HandlerDefinition],
     retained: &RegistrySnapshot,
 ) -> Result<()> {
     use rhaf_portal_core::lifecycle::is_lifecycle_label;
-    use wanaku_feature_tool_handler::config::HandlerDefinition;
-
-    let definitions = bootstrap_entries::<HandlerDefinition>(config, "tool_handlers")?;
     ensure!(
         !definitions.iter().any(|definition| {
             let namespace = definition
@@ -726,14 +790,122 @@ mod lifecycle_bootstrap_tests {
         let authored = serde_yaml::to_value(serde_json::json!({"tool_handlers": definition}))?;
         assert!(prepare_bootstrap(Some(&authored), Some(&path), &[], &retained).is_err());
         let empty = serde_yaml::from_str("tool_handlers: []")?;
-        let seed = prepare_bootstrap(Some(&empty), Some(&path), &[], &retained)?
-            .context("missing bootstrap configuration")?;
-        assert_eq!(seed.get("tool_handlers"), empty.get("tool_handlers"));
+        let (config, seed) = prepare_bootstrap(Some(&empty), Some(&path), &[], &retained)?;
+        let config = config.context("missing bootstrap configuration")?;
+        assert!(config.get("tool_handlers").is_none());
+        assert_eq!(seed.context("missing handler seed")?.len(), 0);
         std::fs::write(&path, serde_json::to_vec(&definition)?)?;
-        let restored = prepare_bootstrap(Some(&empty), Some(&path), &[], &retained)?
-            .context("missing bootstrap configuration")?;
-        assert!(restored.get("tool_handlers").is_none());
+        let (_, seed) = prepare_bootstrap(Some(&empty), Some(&path), &[], &retained)?;
+        assert!(seed.is_none());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod handler_restart_tests {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use praxis_core::config::Config;
+    use serde_json::json;
+    use wanaku_server::app::{App, AppSettings};
+    use wanaku_types::registry::ToolRegistry;
+
+    use super::{activate_app, assemble_app, governance, resources};
+
+    #[test]
+    fn registry_publish_failure_leaves_seed_available_for_next_boot() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        let config = seed_config(path)?;
+        let Err(error) = boot(path, &config, true) else {
+            anyhow::bail!("bootstrap activated handlers without publishing the registry");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("cannot publish bootstrap persistence")
+        );
+        assert!(!path.join("tool-handlers.json").exists());
+        std::fs::remove_dir(path.join("registry.json"))?;
+        assert!(
+            boot(path, &config, false)?
+                .registry
+                .get_tool("owner", "example")
+                .is_some()
+        );
+        assert!(
+            boot(path, &config, false)?
+                .registry
+                .get_tool("owner", "example")
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_grant_conversion_preserves_restart_state() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        let config = seed_config(path)?;
+        boot(path, &config, false)?;
+        let registry = std::fs::read(path.join("registry.json"))?;
+        let handlers = std::fs::read(path.join("tool-handlers.json"))?;
+        let conversion = serde_yaml::from_str("namespaces: [{name: grant, members: [owner]}]")?;
+        let Err(error) = boot(path, &conversion, false) else {
+            anyhow::bail!("bootstrap converted a required grant");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("namespace required by a tool handler")
+        );
+        assert_eq!(std::fs::read(path.join("registry.json"))?, registry);
+        assert_eq!(std::fs::read(path.join("tool-handlers.json"))?, handlers);
+        assert!(
+            boot(path, &config, false)?
+                .registry
+                .get_tool("owner", "example")
+                .is_some()
+        );
+        Ok(())
+    }
+
+    fn seed_config(path: &Path) -> Result<serde_yaml::Value> {
+        let component = path.join("component.wat");
+        let source = include_str!("../tests/fixtures/handler_result.wat")
+            .replace("RESULT_JSON", r"{\22content\22:[]}")
+            .replace("RESULT_LENGTH", "14");
+        std::fs::write(&component, source)?;
+        Ok(serde_yaml::to_value(json!({
+            "namespaces": [{"name":"owner"}, {"name":"grant"}],
+            "tool_handlers": [{
+                "tool": {"name":"example", "description":"", "uri":"wasm:owner/example",
+                         "type":"wasm", "namespace":"owner", "inputSchema":{"type":"object"}},
+                "path": component,
+                "allowed_namespaces": ["grant"]
+            }]
+        }))?)
+    }
+
+    fn boot(path: &Path, config: &serde_yaml::Value, obstruct_registry: bool) -> Result<App> {
+        let (resources, persistence, snapshot) = resources(path)?;
+        let pipeline = Config::from_yaml(include_str!("pipeline.yaml"))?;
+        let (app, _, seed) = assemble_app(
+            AppSettings {
+                pipeline: &pipeline,
+                wanaku_config: Some(config),
+                governance: governance(Some(config))?,
+                plugins_dir: None,
+            },
+            resources,
+            &snapshot,
+        )?;
+        if obstruct_registry {
+            std::fs::create_dir(path.join("registry.json"))?;
+        }
+        activate_app(&app, &persistence, seed)?;
+        Ok(app)
     }
 }
 

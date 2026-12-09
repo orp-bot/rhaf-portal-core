@@ -72,7 +72,9 @@ Core instance holds the lock. Keep the directory to
 restore registrations, tool enablement, and audit events after a restart.
 Startup rejects unreadable or corrupt state, invalid bootstrap configuration,
 and unavailable listener addresses.
-Rejected bootstrap configuration does not publish registry or audit changes.
+Core validates bootstrap configuration before it publishes registry and audit
+changes. Initial WASM handler activation runs after that publication so the
+handler snapshot can depend on durable namespaces.
 
 Before Core accepts lifecycle requests, it resumes incomplete registrations,
 failed registration cleanup, and deletion from the registry. Core then
@@ -360,7 +362,11 @@ Keep the portable component files at their registered paths across restarts.
 Core compiles the files again during startup. Startup fails if a saved
 definition or component cannot load. For independently administered namespaces,
 configure `tool_handlers` in the bootstrap YAML to seed the initial handler
-configuration. Once the handler snapshot exists, Core restores it on restart.
+configuration. Core saves the namespace registry before it activates the seed.
+If activation fails, correct the seed or component and start Core again.
+Once the handler snapshot exists, Core restores it on restart. Remove or
+replace dependent bindings before changing a concrete namespace to virtual in
+the bootstrap YAML.
 
 Point MCP clients to `http://127.0.0.1:8081/virtual-ns/example/mcp`. The virtual
 namespace exposes both members, subject to their configured policies. The

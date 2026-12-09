@@ -66,12 +66,17 @@ impl Reservations {
             return None;
         }
         let registration = Registration::for_progressive_namespace(registry, name)?;
-        registration
-            .owned_namespaces(registry)
-            .ok()?
-            .iter()
-            .all(|namespace| label(&namespace.labels, STATE) == Some(ACTIVE))
-            .then_some(registration)
+        [
+            registration.conventional_namespace(),
+            registration.progressive_namespace(),
+        ]
+        .iter()
+        .all(|name| {
+            registration
+                .owned_namespace(registry, name)
+                .is_ok_and(|namespace| label(&namespace.labels, STATE) == Some(ACTIVE))
+        })
+        .then_some(registration)
     }
 }
 
@@ -184,6 +189,7 @@ impl Registration {
     pub fn for_progressive_namespace(registry: &RuntimeRegistry, namespace: &str) -> Option<Self> {
         let entry = registry.get_namespace(namespace)?;
         let registration = Self::lookup(registry, reservation_owner(&entry)?).ok()??;
+        registration.owned_namespace(registry, namespace).ok()?;
         (registration.progressive_namespace() == namespace).then_some(registration)
     }
 

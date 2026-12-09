@@ -200,13 +200,10 @@ async fn handler_namespace_conflict(
         response.body(),
     );
     if let (StatusCode::OK, Ok(definitions)) = (response.status(), definitions) {
-        let referenced = definitions.data.iter().any(|binding| {
-            binding_namespace(&binding.tool) == namespace
-                || binding
-                    .allowed_namespaces
-                    .iter()
-                    .any(|grant| grant == namespace)
-        });
+        let referenced = definitions
+            .data
+            .iter()
+            .any(|binding| handler_requires_namespace(binding, namespace));
         return referenced.then(|| {
             json_err(
                 StatusCode::CONFLICT,
@@ -218,6 +215,14 @@ async fn handler_namespace_conflict(
         StatusCode::SERVICE_UNAVAILABLE,
         "tool handler definitions unavailable",
     ))
+}
+
+pub(crate) fn handler_requires_namespace(binding: &HandlerDefinition, namespace: &str) -> bool {
+    binding_namespace(&binding.tool) == namespace
+        || binding
+            .allowed_namespaces
+            .iter()
+            .any(|grant| grant == namespace)
 }
 
 async fn apply_handler_snapshot(
