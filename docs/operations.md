@@ -8,10 +8,10 @@ The dependency disables the upstream admin UI. The MCP and management handlers
 share one registry, credential broker, and audit store. The public Wanaku
 management and reconnect services use guarded forward discovery publication.
 
-The management listener uses `127.0.0.1:8080`. The MCP listener uses
-`127.0.0.1:8081`. The default namespace endpoint is
+The MCP listener uses `127.0.0.1:8081`. The default namespace endpoint is
 `http://127.0.0.1:8081/default/mcp`. The runtime starts no inference or A2A
-listener. Use `--management-listen` and `--mcp-listen` to change the addresses.
+listener. Use `--mcp-listen` to change the MCP address. See [Security](#security)
+for the management listener.
 
 The client-facing MCP endpoint is stateless. Initialization returns no
 `Mcp-Session-Id`. Each client can initialize, send `notifications/initialized`,
@@ -19,19 +19,29 @@ list tools, and call tools independently. Initialize clients again after a
 restart. The [integration check](testing.md#verify-real-mcp-forwarding-with-the-external-fixture)
 verifies this behavior against the pinned runtime.
 
-## Secure management and forward credentials
+## Security
 
-The upstream management API has no built-in caller authentication. Keep the
-default loopback binding for local access. For remote access, place management
-behind an authenticated proxy and restrict direct socket access to that proxy.
-MCP governance and upstream credential bindings do not authorize management
-callers.
+Management access is for trusted administrators. The management API has no
+built-in caller authentication. MCP governance and upstream credential
+bindings do not authorize management callers.
+
+Keep the default loopback binding at `127.0.0.1:8080` for local access. Use
+`--management-listen` to change the address. For remote access, put the
+management listener behind a proxy that authenticates callers and permits
+only trusted administrators. Restrict direct access to the listener to
+that proxy.
+
+When you publish the management port from a container, set
+`--management-listen 0.0.0.0:8080` inside the container. Bind the published
+port to host loopback for local access. For remote access, make the published
+port reachable only by the authenticated proxy.
 
 Credential bindings use Wanaku's environment resolver and the shared broker.
-Use `env:VARIABLE_NAME` in a binding's `secretRefs` list. Set the variable in
-the Core process environment. Keep secret values out of configuration files.
-Core resolves brokered credentials only for HTTPS destinations. Credential-free
-HTTP forwards remain available.
+Use `env:VARIABLE_NAME` in the binding's `secretRefs` list. Set the variable
+in the Core process environment. Keep secret values out of configuration
+files. Core resolves brokered credentials only for HTTPS destinations.
+Credential-free HTTP forwards remain available.
+
 Keep credentials out of forward URLs, including query parameters. The pinned
 Wanaku version can write these URLs to logs.
 

@@ -52,6 +52,8 @@ or invalid.
 
 ## Start Core with both configuration files
 
+See [Security](operations.md#security) to configure upstream credentials.
+
 ```bash
 cargo run --locked -- --rhaf-config /path/to/rhaf.yaml --wanaku-config /path/to/wanaku.yaml --data-dir ./data
 ```

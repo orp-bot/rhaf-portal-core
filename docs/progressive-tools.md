@@ -98,8 +98,8 @@ container. Core creates the concrete namespaces `example-all` and
 `example-progressive`. Create the virtual namespace `example` with both as
 members.
 
-Use the [authenticated management boundary](operations.md#secure-management-and-forward-credentials) for these operations. The following
-commands use the local management listener of an isolated instance.
+The following commands use the local management listener of an isolated
+instance. See [Security](operations.md#security) for management access.
 
 ```bash
 management=http://127.0.0.1:8080
@@ -122,7 +122,7 @@ cargo run --locked -- --rhaf-config "$demo_dir/rhaf.yaml" progressive-bindings \
   --base example --component "$component" > "$demo_dir/handlers.json"
 ```
 
-Apply the array through the same management boundary.
+Apply the array.
 
 ```bash
 curl --fail-with-body -X PUT "$management/api/v1/tool-handlers" \
