@@ -63,15 +63,16 @@ add crates, build scripts, or source directories. Keep Rust versions synchronize
 across Cargo metadata, `rust-toolchain.toml`, `clippy.toml`, Containerfile, and CI.
 
 Release workflows package Linux and macOS binaries for x86_64 and ARM64. JReleaser
-signs archives and creates GitHub releases. See README.md for required variables,
-secrets, and release version rules.
+signs archives and creates GitHub releases. For required variables, secrets, and
+release version rules, see [Containers and releases](docs/containers-and-releases.md#ci-and-releases).
 
 ## Style and Testing
 
 - Use `#[expect(..., reason = "...")]` only for justified lint exceptions.
 - Group related arguments into context structs instead of suppressing argument limits.
 - Add meaningful tests and documentation for new features.
-- Run the process integration check with the controlled MCP fixture. See README.md.
+- Run the process integration check with the controlled MCP fixture. See
+  [Testing](docs/testing.md#verify-real-mcp-forwarding-with-the-external-fixture).
 - Keep similar changes in a single commit before opening a pull request.
 - Use `git mv` to move tracked files.
 - Prefer signed commits; unsigned commits are permitted if signing fails.
