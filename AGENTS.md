@@ -90,7 +90,7 @@ product names, and technical meaning when editing documentation.
 
 Write for the reader's goal and audience.
 
-- Limit sentences to 20 words. If a sentence needs multiple conditions, use a list or table.
+- Limit sentences to 20 words. Use a list or table for multiple conditions in a sentence or paragraph.
   Put each condition in a separate list item or table row.
 - Describe behavior directly in the README. Use tracking issue links only as pointers. Remove or update each link when its issue closes.
 - Use "must" only for a requirement. Name who is responsible. Use present tense for guaranteed behavior.

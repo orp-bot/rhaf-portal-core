@@ -20,7 +20,7 @@ This rule file contains branching, commit, PR, and task-finding conventions for 
 
 ## Documentation PR checks
 
-- Run [`lychee-links`](../.github/workflows/lychee-links.yml) or run the link check locally.
+- Run `lychee` locally. Use the arguments in the [link-check workflow](../.github/workflows/lychee-links.yml).
 - Compare API examples with the [OpenAPI snapshot](../crates/rhaf-api/openapi.json).
   Check the methods, paths, fields, and response codes in each example.
 
