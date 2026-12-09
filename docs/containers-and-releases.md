@@ -24,9 +24,9 @@ If Docker is not installed, run the image with Podman:
 podman run --rm localhost/rhaf-portal-core:dev-aarch64 --version
 ```
 
-Mount a writable data directory to retain state. Set the listener addresses to
-`0.0.0.0:8080` and `0.0.0.0:8081` inside the container when you publish these
-ports. Publish management only through the [authenticated proxy boundary](operations.md#secure-management-and-forward-credentials).
+Mount a writable data directory to retain state. Set the MCP listener address
+to `0.0.0.0:8081` inside the container when you publish the MCP port.
+See [Security](operations.md#security) before you publish the management port.
 
 Use `-x86_64` on an Intel or AMD host. The build command adds the native
 architecture suffix. Docker takes precedence when `docker version` succeeds;

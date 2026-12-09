@@ -14,7 +14,8 @@ cargo run --locked
 ```
 
 The management listener uses `127.0.0.1:8080`. The default namespace MCP
-endpoint is `http://127.0.0.1:8081/default/mcp`.
+endpoint is `http://127.0.0.1:8081/default/mcp`. See [Security](docs/operations.md#security)
+before you expose management access.
 
 ## Documentation
 
