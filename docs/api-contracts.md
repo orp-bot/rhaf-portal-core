@@ -101,9 +101,7 @@ precondition.
 Consumers must not parse `registrationId` or read internal labels to obtain
 an identity.
 
-The maintainer approved this decision on 2026-11-19 for the identity contract
-required by issues #3 and #8. Operators and other consumers can use this identity
-to distinguish replacement from deletion followed by recreation.
+See the [registration identity decision record](decisions/registration-identity.md).
 
 ## Product catalog
 
