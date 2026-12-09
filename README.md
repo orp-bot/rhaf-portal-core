@@ -47,9 +47,9 @@ flowchart LR
 ```
 
 The [rhaf-portal-operator](https://github.com/rhaf-ai/rhaf-portal-operator)
-deploys Core on OpenShift. The
-[rhaf-portal-console](https://github.com/rhaf-ai/rhaf-portal-console) repository
-contains the portal UI. The
+deploys Core on OpenShift. Core serves the management and MCP APIs. The
+[rhaf-portal-console](https://github.com/rhaf-ai/rhaf-portal-console) provides
+the portal UI as a separately deployed OpenShift console plugin. The
 [rhaf-portal-tests](https://github.com/rhaf-ai/rhaf-portal-tests) repository
 provides the external integration suite and the controlled MCP server fixture.
 
