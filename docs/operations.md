@@ -6,7 +6,8 @@ Core uses Wanaku's public `App::build` API and its Praxis/Pingora pipeline.
 Core pins the Wanaku revision in [`Cargo.toml`](../Cargo.toml).
 The dependency disables the upstream admin UI. The MCP and management handlers
 share one registry, credential broker, and audit store. The public Wanaku
-management and reconnect services use guarded forward discovery publication.
+management and reconnect services check that forward discovery results are
+still current before they update the registry.
 
 The management listener uses `127.0.0.1:8080`. The MCP listener uses
 `127.0.0.1:8081`. The default namespace endpoint is
@@ -46,20 +47,32 @@ cargo run --locked -- --data-dir ./data
 Core creates `registry.json` and `audit-events.json` in the data directory.
 Use a separate directory for each running instance. Core holds an exclusive
 advisory lock on `.lock` until shutdown completes. Startup fails when another
-Core instance holds the lock. Keep the directory to
-restore registrations, tool enablement, and audit events after a restart.
-Startup rejects unreadable or corrupt state, invalid bootstrap configuration,
-and unavailable listener addresses.
+Core instance holds the lock. To restore registrations, tool enablement, and
+audit events after a restart, keep the data directory.
+
+Core stops startup in these cases.
+
+- Core cannot read the saved state.
+- The saved state is corrupt.
+- The bootstrap configuration is invalid.
+- A listener address is unavailable.
+
 Core validates bootstrap configuration before it publishes registry and audit
 changes. Initial WASM handler activation runs after that publication so the
 handler snapshot can depend on durable namespaces.
 
-Before Core accepts lifecycle requests, it resumes incomplete registrations,
-failed registration cleanup, and deletion from the registry. Core then
-checks active registrations for missing progressive namespace reservations.
-If another entry occupies a progressive namespace, Core keeps that entry
-and the conventional endpoint remains available. If a cleanup encounters
-an ownership conflict, Core keeps the reservation for a later retry.
+Before Core accepts lifecycle requests, it checks the registry for unfinished work.
+
+- Core resumes incomplete registrations.
+- Core resumes cleanup of failed registrations.
+- Core resumes incomplete deletions.
+
+If Core encounters an ownership conflict during cleanup, it keeps the
+reservation for a later retry.
+
+Core then checks active registrations for missing progressive namespace
+reservations. If another entry occupies a progressive namespace, Core keeps
+that entry. The conventional endpoint remains available in this case.
 
 ## Governance and audit
 
@@ -99,16 +112,25 @@ forwards from `wanaku.yaml` on each start. Discovery preserves disabled entries
 when their forward and namespace still match.
 
 Core checks unavailable forwards every 30 seconds by default. Set
-`WANAKU_FORWARD_HEALTHCHECK_INTERVAL` to change the interval in seconds, or set
-it to `0` to disable background checks. After an HTTP 401 authentication or
-HTTP 403 access denial, Core pauses retries until the forward definition or a
-referenced credential binding changes. A restart keeps this pause for forwards
-restored from the registry with unchanged bindings. A manual refresh can also
-resume retries if it replaces the denial with a retryable failure. For other
-failures, Core doubles the delay after each failed retry, up to 32 times the
-check interval. The delay grows even if the failure message changes. Core logs
-consecutive identical retry failures at DEBUG, including their transport
-diagnostics.
+`WANAKU_FORWARD_HEALTHCHECK_INTERVAL` to change the interval in seconds.
+Set it to `0` to disable background checks.
+
+- Core pauses retries after an HTTP 401 authentication failure.
+- Core pauses retries after an HTTP 403 access denial.
+- For other failures, Core doubles the delay after each failed retry, up to
+  32 times the check interval. The delay grows even if the failure message changes.
+
+Core keeps the pause after restart for forwards it restores from the registry
+with unchanged bindings.
+
+Core resumes retries in these cases.
+
+- The forward definition changes.
+- A referenced credential binding changes.
+- A manual refresh replaces the denial with a retryable failure.
+
+Core logs consecutive identical retry failures at DEBUG. The logs include
+their transport diagnostics.
 
 ## Stop Core
 

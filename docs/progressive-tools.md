@@ -129,12 +129,16 @@ curl --fail-with-body -X PUT "$management/api/v1/tool-handlers" \
   -H 'Content-Type: application/json' --data-binary "@$demo_dir/handlers.json"
 ```
 
-`PUT` replaces the full handler configuration. On a shared instance, first
-get the current array from the `data` field of `GET /api/v1/tool-handlers`.
-Include the definitions you want to keep, including all other managed bindings. A failed
-replacement retains the previous bindings. Core records the registration ID
-as the owner of each managed binding. Forward discovery updates the
-capabilities owned by the forward and preserves the generated bindings.
+`PUT` replaces the full handler configuration. On a shared instance, follow
+these steps to keep existing bindings.
+
+1. Get the current array from the `data` field of `GET /api/v1/tool-handlers`.
+2. Include the definitions you want to keep in the replacement array.
+3. Include all other managed bindings in the replacement array.
+
+If replacement fails, Core keeps the previous bindings. Core records the
+registration ID as the owner of each managed binding. Forward discovery updates
+the capabilities that the forward owns. It preserves the generated bindings.
 
 To remove a binding, send `DELETE /api/v1/tool-handlers/{namespace}/{name}`.
 Before deleting a managed registration, remove its handler bindings and
