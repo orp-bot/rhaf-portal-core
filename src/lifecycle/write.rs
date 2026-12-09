@@ -129,7 +129,7 @@ impl Lifecycle {
     }
 }
 
-pub(super) async fn prepare(
+async fn prepare(
     broker: &CredentialBroker,
     audit_sink: Option<&dyn CredentialAuditSink>,
     discovery: &ForwardDiscoveryRequest,

@@ -256,7 +256,7 @@ impl Reconnect {
         // current-thread runtime also covers its polls, without affecting
         // concurrent tool calls or management discovery.
         tokio::task::spawn_blocking(move || {
-            discover_with_transport_logs(&broker, audit.as_ref(), request, subscriber)
+            discover_with_transport_logs(&broker, Some(audit.as_ref()), request, subscriber)
         })
         .await
         .inspect_err(|error| tracing::warn!(%error, "forward discovery task failed"))
@@ -311,26 +311,38 @@ pub async fn discover_configured_forward(
     if validate_refresh(registry, request.target()).is_err() {
         return;
     }
+    if let Ok(probe) = discover_at_startup(broker, Some(audit), request).await {
+        let (request, result, _) = *probe;
+        publish_startup_discovery(registry, request, result);
+    }
+}
+
+pub(crate) async fn discover_at_startup(
+    broker: &Arc<CredentialBroker>,
+    audit: Option<&Arc<dyn CredentialAuditSink>>,
+    request: ForwardDiscoveryRequest,
+) -> Result<Box<ProbeResult>, tokio::task::JoinError> {
     if request
         .target()
         .binding_for(CredentialPurpose::Discovery)
         .is_none()
     {
-        let result = Box::pin(discover(broker, Some(audit.as_ref()), &request)).await;
-        publish_startup_discovery(registry, request, result);
-        return;
+        let result = Box::pin(discover(broker, audit.map(Arc::as_ref), &request)).await;
+        return Ok(Box::new((request, result, false)));
     }
     // The upstream transport logs from its own spawned task. A dedicated
     // current-thread runtime keeps raw events from bound discovery private.
-    let (broker, audit, subscriber) = (Arc::clone(broker), Arc::clone(audit), Dispatch::default());
-    if let Ok((request, result, _)) = tokio::task::spawn_blocking(move || {
-        discover_with_transport_logs(&broker, audit.as_ref(), request, subscriber)
+    let (broker, audit, subscriber) = (Arc::clone(broker), audit.cloned(), Dispatch::default());
+    tokio::task::spawn_blocking(move || {
+        Box::new(discover_with_transport_logs(
+            &broker,
+            audit.as_deref(),
+            request,
+            subscriber,
+        ))
     })
     .await
-    .inspect_err(|error| tracing::warn!(%error, "bootstrap forward discovery task failed"))
-    {
-        publish_startup_discovery(registry, request, result);
-    }
+    .inspect_err(|error| tracing::warn!(%error, "startup forward discovery task failed"))
 }
 
 fn publish_startup_discovery(
@@ -361,7 +373,7 @@ pub(crate) fn publish_discovery(
 
 fn discover_with_transport_logs(
     broker: &CredentialBroker,
-    audit: &dyn CredentialAuditSink,
+    audit: Option<&dyn CredentialAuditSink>,
     request: ForwardDiscoveryRequest,
     subscriber: Dispatch,
 ) -> ProbeResult {
@@ -378,7 +390,7 @@ fn discover_with_transport_logs(
                 message: "cannot create forward discovery runtime".to_owned(),
                 denied: false,
             })?;
-        runtime.block_on(discover(broker, Some(audit), &request))
+        runtime.block_on(discover(broker, audit, &request))
     });
     (request, result, failed.load(Ordering::Relaxed))
 }

@@ -9,6 +9,8 @@ use wanaku_types::registry::NamespaceEntry;
 use super::{Harness, ITEM, lifecycle_request};
 use crate::support::{Expected, http::names};
 
+mod credential_logs;
+
 const STATE: &str = "rhaf.lifecycle/state";
 const PROGRESSIVE: &str = "managed-progressive";
 

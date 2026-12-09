@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_types::registry::{ForwardEntry, ForwardRegistry, NamespaceEntry, NamespaceRegistry};
 
-use super::write::{begin_discovery, prepare, publish, valid_address, wait_for_persistence};
+use crate::reconnect::discover_at_startup;
+
+use super::write::{begin_discovery, publish, valid_address, wait_for_persistence};
 use super::{
     ACTIVE, DELETING, FAILED, INTENT, Lifecycle, LifecycleError, REGISTERING, Registration, STATE,
     WriteError, WriteMode, label, namespace_has_contents, namespace_is_occupied, reservation_owner,
@@ -14,8 +18,8 @@ impl Lifecycle {
     /// Reconcile the loaded registry before listeners or reconnect can modify it.
     pub async fn recover(
         &self,
-        broker: &CredentialBroker,
-        audit: Option<&dyn CredentialAuditSink>,
+        broker: &Arc<CredentialBroker>,
+        audit: Option<&Arc<dyn CredentialAuditSink>>,
     ) -> Result<(), WriteError> {
         let namespaces = self.registry().list_namespaces();
         for namespace in &namespaces {
@@ -57,8 +61,8 @@ impl Lifecycle {
     async fn resume(
         &self,
         namespace: &NamespaceEntry,
-        broker: &CredentialBroker,
-        audit: Option<&dyn CredentialAuditSink>,
+        broker: &Arc<CredentialBroker>,
+        audit: Option<&Arc<dyn CredentialAuditSink>>,
     ) -> Result<(), WriteError> {
         let Some(registration) = owned_registration(namespace) else {
             return Ok(());
@@ -86,8 +90,8 @@ impl Lifecycle {
         &self,
         registration: &Registration,
         namespace: &NamespaceEntry,
-        broker: &CredentialBroker,
-        audit: Option<&dyn CredentialAuditSink>,
+        broker: &Arc<CredentialBroker>,
+        audit: Option<&Arc<dyn CredentialAuditSink>>,
     ) -> Result<(), WriteError> {
         let registry = self.registry();
         if Registration::lookup(registry, &registration.forward)?.as_ref() != Some(registration) {
@@ -101,15 +105,29 @@ impl Lifecycle {
             self.delete(&registration.forward, broker).await?;
             return Ok(());
         };
+        Box::pin(self.replay_intent(registration, intent, broker, audit)).await
+    }
+
+    async fn replay_intent(
+        &self,
+        registration: &Registration,
+        intent: &str,
+        broker: &Arc<CredentialBroker>,
+        audit: Option<&Arc<dyn CredentialAuditSink>>,
+    ) -> Result<(), WriteError> {
+        let registry = self.registry();
         let candidate = parse_intent(intent, registration)?;
         registration.repair_peer(registry, REGISTERING)?;
         let discovery = begin_discovery(registry, registration, candidate, false)?;
-        let result = Box::pin(prepare(broker, audit, &discovery)).await;
+        let probe = Box::pin(discover_at_startup(broker, audit, discovery))
+            .await
+            .map_err(|_| LifecycleError::Registry("startup discovery task failed".to_owned()))?;
+        let (discovery, result, _) = *probe;
         publish(
             registry,
             registration,
             discovery,
-            *result,
+            result.map_err(|failure| failure.message),
             WriteMode::Create,
         )?;
         Ok(())

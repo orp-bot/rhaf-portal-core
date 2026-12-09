@@ -87,6 +87,7 @@ impl PendingDeletion {
                 WriteError::Missing
             }
         })?;
+        registration.check_progressive_ownership(registry)?;
         let mut view = registration.view(registry)?;
         view.state = LifecycleState::Deleting;
         Ok(Self {
@@ -122,6 +123,7 @@ impl PendingDeletion {
                     && registration.base == self.view.namespace_base
             })
             .ok_or(LifecycleError::Conflict)?;
+        registration.check_progressive_ownership(registry)?;
         let mut namespace =
             registration.owned_namespace(registry, &registration.conventional_namespace())?;
         namespace
@@ -135,6 +137,17 @@ impl PendingDeletion {
 }
 
 impl Registration {
+    fn check_progressive_ownership(
+        &self,
+        registry: &RuntimeRegistry,
+    ) -> Result<(), LifecycleError> {
+        let name = self.progressive_namespace();
+        if registry.get_namespace(&name).is_some() {
+            self.owned_namespace(registry, &name)?;
+        }
+        Ok(())
+    }
+
     fn clean_up(
         &self,
         registry: &RuntimeRegistry,
@@ -148,9 +161,7 @@ impl Registration {
             return Err(LifecycleError::Conflict);
         }
         let progressive = self.progressive_namespace();
-        if registry.get_namespace(&progressive).is_some() {
-            self.owned_namespace(registry, &progressive)?;
-        }
+        self.check_progressive_ownership(registry)?;
         // Wanaku removes the discovered tools, resources and prompts owned by
         // the forward in the same conditional operation.
         let removed = registry.remove_forward_if(&self.forward, |forward| {

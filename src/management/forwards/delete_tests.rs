@@ -455,3 +455,47 @@ async fn optional_progressive_save_failure_preserves_conventional_registration()
     assert_eq!(view.data.address, forward.address);
     Ok(())
 }
+
+#[tokio::test]
+async fn rejected_deletion_keeps_active_registration_after_restart() -> Result<()> {
+    let storage = Arc::new(Storage::new());
+    let registry = RuntimeRegistry::with_persistence(storage.clone());
+    let service = setup(&registry).await?;
+    let mut foreign = registry
+        .get_namespace("owned-progressive")
+        .context("progressive namespace")?;
+    foreign.labels.clear();
+    registry
+        .try_register_namespace(foreign)
+        .map_err(anyhow::Error::msg)?;
+    registry.flush_persistence(WAIT)?;
+    let active = dispatch(&service, "GET", ITEM, None).await;
+    assert_eq!(active.status(), StatusCode::OK);
+    assert_eq!(delete_status(&service).await, StatusCode::CONFLICT);
+    assert_eq!(
+        dispatch(&service, "GET", ITEM, None).await.body(),
+        active.body()
+    );
+    registry.flush_persistence(WAIT)?;
+
+    assert_active_after_recovery(storage).await
+}
+
+async fn assert_active_after_recovery(storage: Arc<Storage>) -> Result<()> {
+    let restored = RuntimeRegistry::with_persistence(storage);
+    restored.load_persisted();
+    let service = service_with_registry(restored.clone());
+    service
+        .forwards
+        .lifecycle
+        .recover(&service.forwards.broker, None)
+        .await?;
+    let reply = dispatch(&service, "GET", ITEM, None).await;
+    let view: Response<Forward> = serde_json::from_slice(reply.body())?;
+    assert!(matches!(view.data.state, LifecycleState::Active));
+    let forward = restored
+        .get_forward("managed")
+        .context("conventional forward")?;
+    rhaf_portal_core::lifecycle::validate_refresh(&restored, &forward)?;
+    Ok(())
+}

@@ -176,7 +176,7 @@ pub fn recover(
         .build()
         .context("cannot create forward discovery runtime")?;
     runtime.block_on(async {
-        Box::pin(lifecycle.recover(&app.broker, Some(app.audit_sink.as_ref()))).await?;
+        Box::pin(lifecycle.recover(&app.broker, Some(&app.audit_sink))).await?;
         Box::pin(discover_startup_forwards(app, retained, forwards)).await;
         Ok::<_, rhaf_portal_core::lifecycle::WriteError>(())
     })?;
