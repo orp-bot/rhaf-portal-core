@@ -9,7 +9,10 @@ use wanaku_types::credentials::{CredentialPurpose, binding::NormalizedOrigin};
 use wanaku_types::persistence::PersistenceError;
 use wanaku_types::registry::{ForwardEntry, ForwardRegistry, validate_namespace_name};
 
-use super::{Lifecycle, LifecycleError, Registration, validate_discovery};
+use super::{
+    INTENT, Lifecycle, LifecycleError, REGISTERING, Registration, Reservations, STATE, label,
+    validate_discovery,
+};
 use crate::reconnect::discovery::discover;
 use crate::reconnect::publish_discovery;
 
@@ -75,10 +78,54 @@ impl Lifecycle {
             }
             return begin_replacement(self.registry(), &base, candidate);
         }
-        let registration = self.reserve(&candidate.name, &base).await?;
-        let _commit = self.commit_guard().await;
+        let mut guard = self.commit_guard().await;
+        let registration = self.reserve_create(&base, &candidate, &guard)?;
+        guard
+            .unconfirmed_creates
+            .insert(registration.id().to_owned());
+        wait_for_persistence(self.registry().clone()).await?;
+        guard.unconfirmed_creates.remove(registration.id());
         let discovery = begin_discovery(self.registry(), &registration, candidate, false)?;
         Ok((registration, discovery))
+    }
+
+    fn reserve_create(
+        &self,
+        base: &str,
+        candidate: &ForwardEntry,
+        guard: &Reservations,
+    ) -> Result<Registration, WriteError> {
+        let registry = self.registry();
+        let name = &candidate.name;
+        let Some(registration) = Registration::lookup(registry, name)? else {
+            let intent = serde_json::to_string(candidate).map_err(|_| WriteError::Persistence)?;
+            return Ok(self.reserve_with_intent(name, base, Some(intent), guard)?);
+        };
+        if guard.deletions.contains_key(name)
+            || !guard.unconfirmed_creates.contains(registration.id())
+            || registration.base() != base
+            || registry.get_forward(name).is_some()
+        {
+            return Err(LifecycleError::Conflict.into());
+        }
+        let marker =
+            registration.owned_namespace(registry, &registration.conventional_namespace())?;
+        let intent = label(&marker.labels, INTENT)
+            .and_then(|value| serde_json::from_str::<ForwardEntry>(value).ok());
+        if label(&marker.labels, STATE) != Some(REGISTERING)
+            || !intent.is_some_and(|saved| {
+                saved.address == candidate.address
+                    && saved.labels == candidate.labels
+                    && saved.credential_bindings == candidate.credential_bindings
+            })
+        {
+            return Err(LifecycleError::Conflict.into());
+        }
+        // A failed generation needs a fresh snapshot before it can be flushed again.
+        registry
+            .try_register_namespace(marker)
+            .map_err(LifecycleError::Registry)?;
+        Ok(registration)
     }
 }
 
@@ -94,7 +141,7 @@ async fn prepare(
     )
 }
 
-fn publish(
+pub(super) fn publish(
     registry: &RuntimeRegistry,
     registration: &Registration,
     request: ForwardDiscoveryRequest,
@@ -157,7 +204,7 @@ fn begin_replacement(
     Ok((registration, discovery))
 }
 
-fn begin_discovery(
+pub(super) fn begin_discovery(
     registry: &RuntimeRegistry,
     registration: &Registration,
     mut candidate: ForwardEntry,
@@ -201,7 +248,7 @@ fn validate_request(request: &ForwardRequest) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn valid_address(address: &str) -> bool {
+pub(super) fn valid_address(address: &str) -> bool {
     let authority = address
         .split_once("://")
         .and_then(|(_, rest)| rest.split(['/', '?', '#']).next());

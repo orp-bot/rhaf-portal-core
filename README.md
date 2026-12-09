@@ -74,6 +74,13 @@ Startup rejects unreadable or corrupt state, invalid bootstrap configuration,
 and unavailable listener addresses.
 Rejected bootstrap configuration does not publish registry or audit changes.
 
+Before Core accepts lifecycle requests, it resumes incomplete registrations,
+failed registration cleanup, and deletion from the registry. Core then
+checks active registrations for missing progressive namespace reservations.
+If another entry occupies a progressive namespace, Core keeps that entry
+and the conventional endpoint remains available. If a cleanup encounters
+an ownership conflict, Core keeps the reservation for a later retry.
+
 Core embeds this governance baseline:
 
 ```yaml

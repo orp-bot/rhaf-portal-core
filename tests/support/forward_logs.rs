@@ -16,7 +16,8 @@ use super::{ExitPolicy, Harness, Running};
 
 const FORWARD: &str = "/api/v1/forwards/log-probe";
 const LOG: &str = "forward-discovery.log";
-const MARKER: &str = "synthetic-forward-credential";
+pub(super) const MARKER: &str = "synthetic-forward-credential";
+pub(super) const INVALID_MCP_RESPONSE: u16 = 203;
 const BROKERAGE_CONFIG: &str = r"
 forwards:
   - name: log-probe
@@ -191,7 +192,7 @@ async fn wait_for_brokerage_retry(log: &Path) -> std::io::Result<()> {
     }
 }
 
-async fn run_fixture(
+pub(super) async fn run_fixture(
     initial_status: u16,
     target: &str,
     test: impl AsyncFnOnce(&str, &AtomicU16, &mut mpsc::UnboundedReceiver<String>) -> Result<()>,
@@ -255,7 +256,7 @@ fn verify_transport_log_levels(output: &str) {
     );
 }
 
-fn verify_targets(
+pub(super) fn verify_targets(
     targets: &mut mpsc::UnboundedReceiver<String>,
     expected: &str,
     phase: &str,
@@ -334,16 +335,8 @@ async fn content_length(reader: &mut BufReader<TcpStream>, line: &mut String) ->
 }
 
 fn fixture_reply(rpc: &Value, status: u16) -> Result<(&'static str, &'static str, String)> {
-    match status {
-        401 => {
-            return Ok((
-                "401 Unauthorized",
-                "WWW-Authenticate: Bearer realm=\"fixture\"\r\n",
-                String::new(),
-            ));
-        }
-        502 => return Ok(("502 Bad Gateway", "", json!({"error": MARKER}).to_string())),
-        _ => {}
+    if let Some(failure) = fixture_failure(status) {
+        return Ok(failure);
     }
     let result = match rpc["method"].as_str() {
         Some("initialize") => json!({
@@ -363,4 +356,25 @@ fn fixture_reply(rpc: &Value, status: u16) -> Result<(&'static str, &'static str
         "",
         json!({"jsonrpc": "2.0", "id": rpc["id"], "result": result}).to_string(),
     ))
+}
+
+fn fixture_failure(status: u16) -> Option<(&'static str, &'static str, String)> {
+    match status {
+        INVALID_MCP_RESPONSE => {
+            // A successful HTTP status makes the transport parse a body that
+            // can appear in its raw JSON-RPC error diagnostic.
+            Some((
+                "203 Non-Authoritative Information",
+                "",
+                json!({"error": MARKER}).to_string(),
+            ))
+        }
+        401 => Some((
+            "401 Unauthorized",
+            "WWW-Authenticate: Bearer realm=\"fixture\"\r\n",
+            String::new(),
+        )),
+        502 => Some(("502 Bad Gateway", "", json!({"error": MARKER}).to_string())),
+        _ => None,
+    }
 }

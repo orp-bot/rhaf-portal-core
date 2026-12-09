@@ -1,9 +1,10 @@
 mod delete;
+mod recovery;
 mod write;
 
 pub use write::{WriteError, WriteMode, WriteOutcome};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use rhaf_api::models::{CredentialBindings, Forward, LifecycleState};
@@ -20,6 +21,7 @@ const LABEL_PREFIX: &str = "rhaf.lifecycle/";
 const OWNER: &str = "rhaf.lifecycle/forward";
 const BASE: &str = "rhaf.lifecycle/namespace-base";
 const ID: &str = "rhaf.lifecycle/registration-id";
+const INTENT: &str = "rhaf.lifecycle/intent";
 const STATE: &str = "rhaf.lifecycle/state";
 const REGISTERING: &str = "registering";
 const ACTIVE: &str = "active";
@@ -35,6 +37,7 @@ pub struct Lifecycle {
 #[derive(Default)]
 pub struct Reservations {
     deletions: HashMap<String, delete::PendingDeletion>,
+    unconfirmed_creates: HashSet<String>,
 }
 
 impl Reservations {
@@ -95,6 +98,17 @@ impl Lifecycle {
 
     /// Reserve a forward and its namespace pair before contacting the upstream.
     pub async fn reserve(&self, forward: &str, base: &str) -> Result<Registration, LifecycleError> {
+        let guard = self.commit_guard().await;
+        self.reserve_with_intent(forward, base, None, &guard)
+    }
+
+    fn reserve_with_intent(
+        &self,
+        forward: &str,
+        base: &str,
+        intent: Option<String>,
+        guard: &Reservations,
+    ) -> Result<Registration, LifecycleError> {
         if forward.is_empty() {
             return Err(LifecycleError::InvalidForward);
         }
@@ -106,7 +120,6 @@ impl Lifecycle {
             base: base.to_owned(),
             id: Uuid::new_v4().to_string(),
         };
-        let guard = self.commit_guard().await;
         if guard.deletions.contains_key(forward)
             || guard
                 .deletions
@@ -115,7 +128,7 @@ impl Lifecycle {
         {
             return Err(LifecycleError::Conflict);
         }
-        registration.reserve(self.registry())?;
+        registration.reserve(self.registry(), intent)?;
         Ok(registration)
     }
 
@@ -170,13 +183,21 @@ impl Registration {
     }
 
     fn set_state(&self, registry: &RuntimeRegistry, state: &str) -> Result<(), LifecycleError> {
-        for mut namespace in self.owned_namespaces(registry)? {
-            namespace.labels.insert(STATE.to_owned(), state.to_owned());
-            registry
-                .try_register_namespace(namespace)
-                .map_err(LifecycleError::Registry)?;
-        }
-        Ok(())
+        self.set_marker_state(registry, state)?;
+        self.repair_peer(registry, state)
+    }
+
+    fn set_marker_state(
+        &self,
+        registry: &RuntimeRegistry,
+        state: &str,
+    ) -> Result<(), LifecycleError> {
+        let mut marker = self.owned_namespace(registry, &self.conventional_namespace())?;
+        marker.labels.insert(STATE.to_owned(), state.to_owned());
+        marker.labels.remove(INTENT);
+        registry
+            .try_register_namespace(marker)
+            .map_err(LifecycleError::Registry)
     }
 
     fn views(
@@ -212,9 +233,6 @@ impl Registration {
             _ => return Err(LifecycleError::Conflict),
         };
         let progressive_namespace = self.progressive_namespace();
-        if !matches!(state, LifecycleState::Deleting) {
-            self.owned_namespace(registry, &progressive_namespace)?;
-        }
         let mut view = Forward {
             name: self.forward.clone(),
             address: String::new(),
@@ -248,7 +266,11 @@ impl Registration {
         Ok(())
     }
 
-    fn reserve(&self, registry: &RuntimeRegistry) -> Result<(), LifecycleError> {
+    fn reserve(
+        &self,
+        registry: &RuntimeRegistry,
+        intent: Option<String>,
+    ) -> Result<(), LifecycleError> {
         let conventional = self.conventional_namespace();
         let progressive = self.progressive_namespace();
         if namespace_is_occupied(registry, &conventional)
@@ -257,24 +279,31 @@ impl Registration {
         {
             return Err(LifecycleError::Conflict);
         }
-        for name in [conventional, progressive] {
-            let labels = HashMap::from([
+        let mut marker = self.namespace(conventional, REGISTERING);
+        if let Some(intent) = intent {
+            marker.labels.insert(INTENT.to_owned(), intent);
+        }
+        registry
+            .try_register_namespace(marker)
+            .map_err(LifecycleError::Registry)?;
+        registry
+            .try_register_namespace(self.namespace(progressive, REGISTERING))
+            .map_err(LifecycleError::Registry)
+    }
+
+    fn namespace(&self, name: String, state: &str) -> NamespaceEntry {
+        NamespaceEntry {
+            name,
+            labels: HashMap::from([
                 (OWNER.to_owned(), self.forward.clone()),
                 (BASE.to_owned(), self.base.clone()),
                 (ID.to_owned(), self.id.clone()),
-                (STATE.to_owned(), REGISTERING.to_owned()),
-            ]);
-            registry
-                .try_register_namespace(NamespaceEntry {
-                    name,
-                    labels,
-                    members: None,
-                    auth_required: None,
-                    audience: None,
-                })
-                .map_err(LifecycleError::Registry)?;
+                (STATE.to_owned(), state.to_owned()),
+            ]),
+            members: None,
+            auth_required: None,
+            audience: None,
         }
-        Ok(())
     }
 
     fn conflicts_with_reservation(&self, registry: &RuntimeRegistry) -> bool {
@@ -297,26 +326,25 @@ impl Registration {
         registry: &RuntimeRegistry,
         forward: &str,
     ) -> Result<Option<Self>, LifecycleError> {
-        let Some(namespace) = registry
+        let mut markers = registry
             .list_namespaces()
             .into_iter()
-            .find(|namespace| reservation_owner(namespace) == Some(forward))
-        else {
+            .filter_map(|namespace| {
+                if reservation_owner(&namespace) != Some(forward) || namespace.is_virtual() {
+                    return None;
+                }
+                let registration = Self::from_labels(forward, &namespace.labels)?;
+                (namespace.name == registration.conventional_namespace()).then_some(registration)
+            });
+        let Some(registration) = markers.next() else {
             return if protects_forward(registry, forward) {
                 Err(LifecycleError::Conflict)
             } else {
                 Ok(None)
             };
         };
-        let registration =
-            Self::from_labels(forward, &namespace.labels).ok_or(LifecycleError::Conflict)?;
-        let conventional =
-            registration.owned_namespace(registry, &registration.conventional_namespace())?;
-        let progressive = registration.progressive_namespace();
-        if label(&conventional.labels, STATE) != Some(DELETING)
-            || registry.get_namespace(&progressive).is_some()
-        {
-            registration.owned_namespace(registry, &progressive)?;
+        if markers.next().is_some() {
+            return Err(LifecycleError::Conflict);
         }
         if registry.get_forward(forward).is_some_and(|current| {
             !registration.labels_match(&current.labels)
@@ -341,16 +369,6 @@ impl Registration {
     fn labels_match(&self, labels: &HashMap<String, String>) -> bool {
         label(labels, BASE) == Some(self.base.as_str())
             && label(labels, ID) == Some(self.id.as_str())
-    }
-
-    fn owned_namespaces(
-        &self,
-        registry: &RuntimeRegistry,
-    ) -> Result<[NamespaceEntry; 2], LifecycleError> {
-        Ok([
-            self.owned_namespace(registry, &self.conventional_namespace())?,
-            self.owned_namespace(registry, &self.progressive_namespace())?,
-        ])
     }
 
     fn owned_namespace(
@@ -517,15 +535,21 @@ fn validate_publication(
     if namespace != registration.conventional_namespace() {
         return Err(LifecycleError::Conflict);
     }
-    let [conventional, progressive] = registration.owned_namespaces(registry)?;
+    if Registration::lookup(registry, &target.name)?.as_ref() != Some(&registration) {
+        return Err(LifecycleError::Conflict);
+    }
+    let conventional = registration.owned_namespace(registry, namespace)?;
     let state = label(&conventional.labels, STATE);
-    let allowed_state = state == Some(ACTIVE) || (initial && state == Some(REGISTERING));
-    let same_registration = registry
-        .get_forward(&target.name)
-        .is_none_or(|current| registration.labels_match(&current.labels));
-    (state == label(&progressive.labels, STATE) && allowed_state && same_registration)
-        .then_some(())
-        .ok_or(LifecycleError::Conflict)
+    let allowed = match state {
+        Some(ACTIVE) => true,
+        Some(REGISTERING) if initial => {
+            let peer =
+                registration.owned_namespace(registry, &registration.progressive_namespace())?;
+            label(&peer.labels, STATE) == Some(REGISTERING)
+        }
+        _ => false,
+    };
+    allowed.then_some(()).ok_or(LifecycleError::Conflict)
 }
 
 fn label<'a>(labels: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
@@ -705,7 +729,7 @@ mod tests {
         };
         assert_eq!(
             lifecycle
-                .commit(|registry| duplicate.reserve(registry))
+                .commit(|registry| duplicate.reserve(registry, None))
                 .await,
             Err(LifecycleError::Conflict)
         );
@@ -867,14 +891,14 @@ mod tests {
         registration.apply_to_forward(&mut candidate)?;
         publish_initial(&lifecycle, candidate.clone()).await?;
         lifecycle.activate(&registration).await?;
-        let mut progressive = registry
-            .get_namespace("base-progressive")
-            .context("progressive namespace")?;
-        progressive
+        let mut conventional = registry
+            .get_namespace("base-all")
+            .context("conventional namespace")?;
+        conventional
             .labels
             .insert(STATE.to_owned(), "deleting".to_owned());
         registry
-            .try_register_namespace(progressive)
+            .try_register_namespace(conventional)
             .map_err(anyhow::Error::msg)?;
         assert_eq!(
             validate_refresh(&registry, &candidate),

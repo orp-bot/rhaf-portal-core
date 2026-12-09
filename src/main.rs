@@ -50,7 +50,7 @@ fn run(
     let management = startup::bind_management(args.management_listen)?;
     let (resources, persistence, snapshot) = startup::resources(&args.data_dir)?;
     startup::validate_lifecycle_bootstrap(bootstrap.as_ref(), &snapshot)?;
-    let app = startup::assemble_app(
+    let (app, forwards) = startup::assemble_app(
         wanaku_server::app::AppSettings {
             pipeline,
             wanaku_config: bootstrap.as_ref(),
@@ -60,9 +60,13 @@ fn run(
         resources,
         &snapshot,
     )?;
-    drop(snapshot);
     persistence.activate(&app.registry)?;
-    let runtime_result = runtime::run(args, pipeline, app, management, catalog);
+    let lifecycle = rhaf_portal_core::lifecycle::Lifecycle::new(app.registry.clone());
+    startup::recover(&app, &lifecycle, &snapshot, forwards)?;
+    drop(snapshot);
+    tracing::info!(mcp = %args.mcp_listen, management = %args.management_listen,
+        version = VERSION, "starting RHAF Portal Core");
+    let runtime_result = runtime::run(pipeline, app, management, catalog, lifecycle);
     let audit_result = persistence.retry_failed_audit(std::time::Duration::from_secs(10));
     runtime_result.and(audit_result)?;
     tracing::info!("RHAF Portal Core stopped");
