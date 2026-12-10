@@ -27,6 +27,11 @@ before you expose management access.
 - [API contracts](docs/api-contracts.md) for RHAF and Wanaku management schemas.
 - [Glossary](docs/glossary.md) for Core terminology.
 
+## Contributing and security
+
+See the [contribution guide](CONTRIBUTING.md) for local checks and the pull request
+process. Use the [security policy](SECURITY.md) to report a vulnerability privately.
+
 ## License
 
 [Apache License 2.0](LICENSE).
