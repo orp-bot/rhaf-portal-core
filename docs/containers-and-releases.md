@@ -30,8 +30,13 @@ If the build uses Podman, run:
 podman run --rm 'localhost/rhaf-portal-core:dev-<arch>' --version
 ```
 
-Mount a writable data directory to retain state. Set the MCP listener address
-to `0.0.0.0:8081` inside the container when you publish the MCP port.
+Mount a writable data directory to retain state. The image runs as UID 1001
+and GID 0. The mount must permit writes by the effective container user.
+On SELinux hosts, use `:Z` on a private bind mount to label it for the
+container.
+
+Set the MCP listener address to `0.0.0.0:8081` inside the container when you
+publish the MCP port.
 See [Security](operations.md#security) before you publish the management port.
 
 ## Publish a multi-architecture image
