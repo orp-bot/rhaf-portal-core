@@ -1,6 +1,24 @@
 # RHAF Portal Core
 
-RHAF Portal Core is the Rust runtime for RHAF Portal. The runtime builds on the [Wanaku](https://github.com/wanaku-ai/wanaku) project.
+RHAF Portal brings capabilities from multiple Model Context Protocol (MCP)
+servers together for MCP clients. Core is the Rust runtime that registers
+those servers, discovers their capabilities, and routes client requests.
+Use the management listener to configure Core. MCP clients use the MCP listener.
+This README is for developers who build and test Core and operators who run it.
+
+## Table of contents
+
+- [Next steps](#next-steps)
+- [Quick start](#quick-start)
+- [Documentation](#documentation)
+- [Contributing and security](#contributing-and-security)
+- [License](#license)
+
+## Next steps
+
+- To build Core and connect an MCP client, follow [Quick start](#quick-start).
+- To configure Core, see [Configuration](docs/configuration.md).
+- To test forwarding against a separate MCP server, see [Testing](docs/testing.md).
 
 ## Quick start
 
@@ -19,6 +37,7 @@ before you expose management access.
 
 ## Documentation
 
+- [Architecture](docs/architecture.md) for the listeners, shared registry, forwarding, and related projects.
 - [Configuration](docs/configuration.md) for RHAF settings, Wanaku overrides, the product catalog, and virtual namespaces.
 - [Operations](docs/operations.md) for listener security, governance, persistence, health checks, and shutdown.
 - [Progressive tools](docs/progressive-tools.md) to build, attach, and register the progressive tool component.
