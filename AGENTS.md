@@ -64,7 +64,7 @@ across Cargo metadata, `rust-toolchain.toml`, `clippy.toml`, Containerfile, and 
 
 Release workflows package Linux and macOS binaries for x86_64 and ARM64. JReleaser
 signs archives and creates GitHub releases. For required variables, secrets, and
-release version rules, see [Containers and releases](docs/containers-and-releases.md#ci-and-releases).
+release version rules, see [CI and releases](docs/releasing.md).
 
 ## Style and Testing
 
