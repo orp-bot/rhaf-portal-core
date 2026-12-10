@@ -2,7 +2,7 @@
 
 ## Build and run the container image
 
-Install the container requirements in [Prerequisites](../README.md#prerequisites).
+Install the container requirements in [Prerequisites](prerequisites.md).
 
 The multi-stage `Containerfile` uses Red Hat UBI 10.1 to build the binary and
 UBI 10.1 Minimal to run it as a non-root user. The image includes the OpenSSL
@@ -38,7 +38,7 @@ See [Security](operations.md#security) before you publish the management port.
 
 ## Publish a multi-architecture image
 
-See [Prerequisites](../README.md#prerequisites) for the manifest publication tools.
+See [Prerequisites](prerequisites.md) for the manifest publication tools.
 
 To publish a multi-architecture image, run the first command on both Linux x86_64
 and ARM64 hosts. Then run the second command once. Manifest publication requires

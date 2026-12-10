@@ -2,7 +2,7 @@
 
 ## Build the progressive tool component
 
-Install the WASM requirements in [Prerequisites](../README.md#prerequisites).
+Install the WASM requirements in [Prerequisites](prerequisites.md).
 Build and precompile the guest component:
 
 ```bash
@@ -34,7 +34,7 @@ The guest places search and describe results in MCP `structuredContent`.
 
 ## Attach the progressive tools
 
-Install the example requirements in [Prerequisites](../README.md#prerequisites).
+Install the example requirements in [Prerequisites](prerequisites.md).
 
 ### Prepare the component and settings
 

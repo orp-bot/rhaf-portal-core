@@ -1,6 +1,7 @@
 # CI and releases
 
-See [Prerequisites](../README.md#prerequisites) for the CI tools.
+See [Prerequisites](prerequisites.md) for the CI tools.
+
 - `pr-build`: build, unit tests, formatting, Clippy, and container builds.
 - `integration-tests`: run the Java Portal suite and Rust MCP check after the PR build, lint, and container jobs succeed.
 - `main-build`: Linux x86_64 and ARM64 builds and container publication.
