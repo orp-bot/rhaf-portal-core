@@ -10,6 +10,7 @@ use super::write::{begin_discovery, valid_address, wait_for_persistence};
 use super::{
     ACTIVE, DELETING, FAILED, INTENT, Lifecycle, LifecycleError, REGISTERING, Registration, STATE,
     WriteError, WriteMode, label, namespace_has_contents, namespace_is_occupied, reservation_owner,
+    restore_peer,
 };
 
 impl Lifecycle {
@@ -26,8 +27,8 @@ impl Lifecycle {
         wait_for_persistence(self.registry().clone()).await
     }
 
-    /// Progressive repair is optional once conventional startup is durable.
-    pub async fn repair_presentation(&self) {
+    /// Keep ownership conflicts isolated and retry failed host activation before serving.
+    pub async fn repair_presentation(&self) -> Result<(), WriteError> {
         let guard = self.commit_guard().await;
         let registry = self.registry();
         for namespace in registry.list_namespaces() {
@@ -37,10 +38,21 @@ impl Lifecycle {
             if guard.deletion_pending(&registration.forward) {
                 continue;
             }
-            if let Err(error) = Box::pin(self.restore_facade(&registration)).await {
-                tracing::warn!(namespace = %namespace.name, %error, "progressive repair failed");
+            let mut result = Box::pin(self.restore_facade(&registration)).await;
+            if result.is_err()
+                && !matches!(result, Err(WriteError::Lifecycle(LifecycleError::Conflict)))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                result = Box::pin(self.restore_facade(&registration)).await;
+            }
+            match result {
+                Err(WriteError::Lifecycle(LifecycleError::Conflict)) => {
+                    tracing::warn!(namespace = %namespace.name, "progressive namespace ownership conflict");
+                }
+                result => result?,
             }
         }
+        Ok(())
     }
 
     async fn restore_facade(&self, registration: &Registration) -> Result<(), WriteError> {
@@ -48,22 +60,22 @@ impl Lifecycle {
         let name = registration.progressive_namespace();
         let previous = registry.get_namespace(&name);
         registration.repair_peer(registry, ACTIVE)?;
-        if previous
+        let changed = previous
             .as_ref()
             .and_then(|entry| label(&entry.labels, STATE))
-            != Some(ACTIVE)
-            && let Err(error) = wait_for_persistence(registry.clone()).await
-        {
-            let reverted = match previous {
-                Some(namespace) => registry.try_register_namespace(namespace),
-                None => registry.try_remove_namespace(&name).map(|_| ()),
-            };
-            if let Err(error) = reverted {
-                tracing::warn!(namespace = %name, %error, "cannot revert progressive namespace repair");
-            }
+            != Some(ACTIVE);
+        if changed && let Err(error) = wait_for_persistence(registry.clone()).await {
+            restore_peer(registry, &name, previous)?;
             return Err(error);
         }
-        Box::pin(self.attach_progressive(registration, ACTIVE)).await?;
+        if let Some(host) = &self.progressive
+            && let Err(error) = Box::pin(host.attach(registry, registration)).await
+        {
+            if changed {
+                restore_peer(registry, &name, previous)?;
+            }
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -237,7 +249,11 @@ fn parse_intent(intent: &str, registration: &Registration) -> Result<ForwardEntr
 
 fn report(namespace: &NamespaceEntry, result: Result<(), WriteError>) -> Result<(), WriteError> {
     match result {
-        Err(error @ (WriteError::Persistence | WriteError::Timeout)) => Err(error),
+        Err(
+            error @ (WriteError::Persistence
+            | WriteError::Timeout
+            | WriteError::Lifecycle(LifecycleError::Attachment)),
+        ) => Err(error),
         Err(error) => {
             tracing::warn!(namespace = %namespace.name, %error, "lifecycle recovery could not reconcile a registration");
             Ok(())

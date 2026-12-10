@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use rhaf_api::models::Response;
 use serde_json::Value;
 use wanaku_feature_tool_handler::config::HandlerDefinition;
+use wanaku_feature_tool_handler::state::RECONCILE_METHOD;
 use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_server::management::WanakuManagementService;
 use wanaku_types::feature::HttpContext;
@@ -94,7 +95,7 @@ impl ProgressiveHost {
 
     async fn replace(&self, definitions: &[HandlerDefinition]) -> Result<(), LifecycleError> {
         let body = serde_json::to_string(definitions).map_err(|_| handler_error())?;
-        self.dispatch("PUT", Some(&body))
+        self.dispatch(RECONCILE_METHOD, Some(&body))
             .await
             .status()
             .is_success()
@@ -124,8 +125,8 @@ fn owned(binding: &HandlerDefinition, namespace: &str, owner: &str) -> bool {
             .is_some_and(|id| id == owner)
 }
 
-fn handler_error() -> LifecycleError {
-    LifecycleError::Registry("cannot update progressive tool handlers".into())
+const fn handler_error() -> LifecycleError {
+    LifecycleError::Attachment
 }
 
 pub fn install(directory: &Path) -> Result<PathBuf> {

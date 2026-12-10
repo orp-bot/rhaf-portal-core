@@ -6406,7 +6406,6 @@ dependencies = [
 [[package]]
 name = "wanaku-feature-tool-handler"
 version = "0.4.0-dev"
-source = "git+https://github.com/wanaku-ai/wanaku?rev=986a171823bf9106bb1273974d91f170fce6c622#986a171823bf9106bb1273974d91f170fce6c622"
 dependencies = [
  "async-trait",
  "http",
@@ -6415,6 +6414,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "utoipa",

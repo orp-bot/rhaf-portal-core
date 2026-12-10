@@ -18,6 +18,7 @@ COPY xtask/Cargo.toml xtask/Cargo.toml
 # The contract crate generates OpenAPI during compilation.
 COPY crates/rhaf-api crates/rhaf-api
 COPY crates/rhaf-progressive crates/rhaf-progressive
+COPY vendor/wanaku-tool-handler vendor/wanaku-tool-handler
 RUN mkdir -p src xtask/src \
     && printf 'fn main() {}\n' > src/main.rs \
     && printf 'fn main() {}\n' > xtask/src/main.rs

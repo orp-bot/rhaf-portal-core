@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = [".", "xtask", "crates/rhaf-api", "crates/rhaf-progressive"]
+members = [".", "xtask", "crates/rhaf-api", "crates/rhaf-progressive", "vendor/wanaku-tool-handler"]
 default-members = [".", "crates/rhaf-api", "crates/rhaf-progressive"]
 
 [workspace.package]
@@ -123,3 +123,7 @@ large_stack_frames = "warn"
 
 # Disallowed methods (configured in clippy.toml)
 disallowed_methods = "deny"
+
+# Keep the upstream host and retain unchanged compiled bindings during updates.
+[patch."https://github.com/wanaku-ai/wanaku"]
+wanaku-feature-tool-handler = { path = "vendor/wanaku-tool-handler" }

@@ -125,6 +125,9 @@ impl ManagementService {
     }
 
     async fn dispatch_wanaku(&self, ctx: &HttpContext<'_>) -> Response<Vec<u8>> {
+        if ctx.method == wanaku_feature_tool_handler::state::RECONCILE_METHOD {
+            return json_err(StatusCode::NOT_FOUND, "not found");
+        }
         if matches!(ctx.path, "/api/v1/tool-handlers" | "/api/v1/tool-handlers/")
             && ctx.method == "PUT"
         {

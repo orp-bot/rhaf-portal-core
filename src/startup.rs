@@ -386,7 +386,7 @@ pub fn recover(
         .registry()
         .flush_persistence(std::time::Duration::from_secs(10))
         .context("cannot flush startup discovery")?;
-    runtime.block_on(lifecycle.repair_presentation());
+    runtime.block_on(lifecycle.repair_presentation())?;
     Ok(())
 }
 
