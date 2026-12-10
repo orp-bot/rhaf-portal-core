@@ -4,7 +4,7 @@
 
 Install Rust through rustup. The repository selects Rust 1.96.0 through
 `rust-toolchain.toml`. Install the native build dependencies listed in
-[Build and run](README.md#build-and-run).
+[Quick start](README.md#quick-start).
 
 Run these checks from the repository root before you request review:
 
@@ -19,7 +19,7 @@ cargo check-workspace-lints
 Add Rust tests and documentation for new features. Add or update a regression
 test for a bug fix when practical.
 
-Run the [process integration check](README.md#verify-real-mcp-forwarding-with-the-external-fixture)
+Run the [process integration check](docs/testing.md#verify-real-mcp-forwarding-with-the-external-fixture)
 with the controlled MCP fixture when you change runtime behavior such as MCP
 forwarding, startup, graceful shutdown, or persistence recovery.
 
