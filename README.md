@@ -9,13 +9,8 @@ This README is for developers who build and test Core and operators who run it.
 
 - [Architecture](#architecture)
 - [Next steps](#next-steps)
-- [Build and run](#build-and-run)
-- [Run the embedded runtime](#run-the-embedded-runtime)
-- [Build the progressive tool component](#build-the-progressive-tool-component)
-- [Attach the progressive tools](#attach-the-progressive-tools)
-- [Verify real MCP forwarding with the external fixture](#verify-real-mcp-forwarding-with-the-external-fixture)
-- [Container image](#container-image)
-- [CI and releases](#ci-and-releases)
+- [Quick start](#quick-start)
+- [Documentation](#documentation)
 - [License](#license)
 
 ## Architecture
@@ -55,11 +50,9 @@ provides the external integration suite and the controlled MCP server fixture.
 
 ## Next steps
 
-- To build Core from source, follow [Build and run](#build-and-run).
-- To configure Core and connect an MCP client, see
-  [Run the embedded runtime](#run-the-embedded-runtime).
-- To test forwarding against a separate MCP server, follow
-  [Verify real MCP forwarding with the external fixture](#verify-real-mcp-forwarding-with-the-external-fixture).
+- To build Core and connect an MCP client, follow [Quick start](#quick-start).
+- To configure Core, see [Configuration](docs/configuration.md).
+- To test forwarding against a separate MCP server, see [Testing](docs/testing.md).
 
 ## Quick start
 
