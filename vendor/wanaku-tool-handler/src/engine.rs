@@ -1,4 +1,7 @@
-use std::path::Path;
+//! RHAF change: share compiled components within one handler snapshot update.
+
+use std::collections::{HashMap, hash_map::Entry};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,9 +14,13 @@ use crate::config::HandlerDefinition;
 use crate::host::{self, HostState, ToolHandlerPre, types};
 use wanaku_infra::wasm::EpochTicker;
 
-pub(crate) struct CompiledHandler {
+pub(crate) struct CompiledComponent {
     engine: Engine,
     pre: ToolHandlerPre<HostState>,
+}
+
+pub(crate) struct CompiledHandler {
+    component: Arc<CompiledComponent>,
     permits: Arc<tokio::sync::Semaphore>,
     input_schema: jsonschema::Validator,
     output_schema: Option<jsonschema::Validator>,
@@ -29,7 +36,10 @@ struct Execution {
 }
 
 impl CompiledHandler {
-    pub fn compile(definition: HandlerDefinition) -> Result<Self, String> {
+    pub fn compile(
+        definition: HandlerDefinition,
+        components: &mut HashMap<PathBuf, Arc<CompiledComponent>>,
+    ) -> Result<Self, String> {
         let input_schema = compile_schema(&definition.tool.input_schema)?;
         let output_schema = definition
             .tool
@@ -38,13 +48,12 @@ impl CompiledHandler {
             .as_ref()
             .map(compile_schema)
             .transpose()?;
-        let (engine, pre) = compile_component(&definition.path)?;
+        let component = CompiledComponent::for_path(components, &definition.path)?;
         let permits = Arc::new(tokio::sync::Semaphore::new(
             definition.limits.max_concurrent,
         ));
         Ok(Self {
-            engine,
-            pre,
+            component,
             permits,
             definition,
             input_schema,
@@ -86,12 +95,15 @@ impl CompiledHandler {
 
     fn execute(&self, execution: Execution) -> Result<Value, HostError> {
         let deadline = execution.deadline;
-        let (mut store, request) = execution.into_store(&self.engine, &self.definition)?;
-        let engine = self.engine.clone();
+        let (mut store, request) =
+            execution.into_store(&self.component.engine, &self.definition)?;
+        // Each store checks its own wall-clock deadline on an epoch tick.
+        let engine = self.component.engine.clone();
         let _ticker = EpochTicker::start(move || engine.increment_epoch()).map_err(|_| {
             HostError::new(HostErrorKind::Internal, "WASM deadline worker unavailable")
         })?;
         let instance = self
+            .component
             .pre
             .instantiate(&mut store)
             .map_err(|error| execution_error(&error, deadline))?;
@@ -177,20 +189,35 @@ impl Execution {
     }
 }
 
-fn compile_component(path: &Path) -> Result<(Engine, ToolHandlerPre<HostState>), String> {
-    let mut config = Config::new();
-    config.consume_fuel(true).epoch_interruption(true);
-    let engine = Engine::new(&config).map_err(|error| error.to_string())?;
-    let component = Component::from_file(&engine, path)
-        .map_err(|error| format!("failed to compile WASM component: {error:#}"))?;
-    let mut linker = Linker::new(&engine);
-    host::link(&mut linker)?;
-    let pre = linker
-        .instantiate_pre(&component)
-        .map_err(|error| error.to_string())?;
-    let pre = ToolHandlerPre::new(pre)
-        .map_err(|error| format!("invalid tool-handler contract: {error}"))?;
-    Ok((engine, pre))
+impl CompiledComponent {
+    fn for_path(
+        components: &mut HashMap<PathBuf, Arc<Self>>,
+        path: &Path,
+    ) -> Result<Arc<Self>, String> {
+        Ok(match components.entry(path.to_path_buf()) {
+            Entry::Occupied(entry) => Arc::clone(entry.get()),
+            Entry::Vacant(entry) => {
+                let compiled = Arc::new(Self::compile(entry.key())?);
+                Arc::clone(entry.insert(compiled))
+            }
+        })
+    }
+
+    pub fn compile(path: &Path) -> Result<Self, String> {
+        let mut config = Config::new();
+        config.consume_fuel(true).epoch_interruption(true);
+        let engine = Engine::new(&config).map_err(|error| error.to_string())?;
+        let component = Component::from_file(&engine, path)
+            .map_err(|error| format!("failed to compile WASM component: {error:#}"))?;
+        let mut linker = Linker::new(&engine);
+        host::link(&mut linker)?;
+        let pre = linker
+            .instantiate_pre(&component)
+            .map_err(|error| error.to_string())?;
+        let pre = ToolHandlerPre::new(pre)
+            .map_err(|error| format!("invalid tool-handler contract: {error}"))?;
+        Ok(Self { engine, pre })
+    }
 }
 
 fn memory_limits(memory_bytes: usize) -> wasmtime::StoreLimits {

@@ -4,7 +4,7 @@
 use crate::config::HandlerDefinition;
 use crate::engine::CompiledHandler;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use wanaku_infra::registry::RuntimeRegistry;
@@ -167,6 +167,7 @@ impl HandlerState {
         current: Option<&Snapshot>,
     ) -> Result<Snapshot, String> {
         let mut prepared = BTreeMap::new();
+        let mut components = HashMap::new();
         for mut definition in definitions {
             let namespace = definition
                 .tool
@@ -185,7 +186,7 @@ impl HandlerState {
                 }
                 _ => {
                     definition.tool.id = Some(format!("wasm-{:032x}", rand::random::<u128>()));
-                    Arc::new(CompiledHandler::compile(definition)?)
+                    Arc::new(CompiledHandler::compile(definition, &mut components)?)
                 }
             };
             prepared.insert(key, handler);
