@@ -39,8 +39,9 @@ PR and branch CI run the drift check. A mismatch fails the check. Both workflows
 upload the checked snapshot as an artifact with the source commit in its name.
 Consumers without Rust can use
 [`crates/rhaf-api/openapi.json`](../crates/rhaf-api/openapi.json) from a specific
-Core commit or tag. Use the same Core revision for operator, UI, and mock-server
-development. The schema version follows the workspace package version.
+Core commit or tag. The schema version follows the workspace package version.
+
+Use the same Core revision for operator, UI, and mock-server development.
 
 ## Lifecycle behavior
 
@@ -52,10 +53,13 @@ deletion, invalid requests, missing registrations, and catalog states.
 
 Requests contain desired configuration. The name and namespace base are
 immutable. Core derives `<base>-all` and `<base>-progressive` from the base.
-Encode the forward name as one URL path segment when you use an item route.
 Runtime state, derived namespace names, and internal lifecycle labels are not
 request fields. Credential bindings contain configured binding identifiers.
 They do not contain secret values.
+
+Encode the forward name as one URL path segment when you use an item route.
+Use a namespace base of 1 to 51 lowercase ASCII letters, digits, or hyphens.
+Start and end the base with a letter or digit.
 
 Responses use a `data`/`error` envelope. Successful responses contain data and a
 null error. Error responses contain null data and a safe error string.
@@ -66,55 +70,40 @@ Create returns 201 after Wanaku persists the forward and both namespace
 reservations. If discovery fails for a valid new forward, Core keeps the
 registration active with availability set to false. A duplicate create returns
 409. A successful replacement returns 200 after persistence and keeps the
-registration identity. Lifecycle reads return managed reservations. A
-namespace-only reservation has an empty address and null availability.
+registration identity. Failed replacement discovery returns 502 and preserves
+the previous registration.
+
+Lifecycle reads return managed reservations. A namespace-only reservation has
+an empty address and null availability.
+An existing namespace conflicts with a new reservation even when the namespace
+is empty.
 
 Deletion returns 202 while cleanup is pending and 200 after durable completion.
 A registration stays in `deleting` state until cleanup persistence is
-acknowledged. The `deleted` state means durable completion. GET and list must
-not report `deleted` or absence before that acknowledgment.
-A 404 response means confirmed absence. Persistence failures and timeouts must
-not report completed deletion or release the reserved base. Failed replacement
-discovery returns 502 and preserves the previous registration.
+acknowledged. The `deleted` state means durable completion. Before that
+acknowledgment, neither GET nor list reports `deleted` or absence.
+A 404 response means confirmed absence. If persistence fails or times out, the
+API does not confirm that deletion is complete. Core retains the reserved base
+until cleanup persistence is acknowledged.
 
-Core persists the deletion marker before it removes the forward and its
-discovered capabilities. Core removes the conventional namespace last.
 If unrelated records or references prevent namespace removal, deletion stays
-pending. Repeat DELETE to resume cleanup or confirm completion after a
-storage error. Configured credential binding definitions remain in place.
+pending. Configured credential binding definitions remain in place.
 
-Schema constraints describe required handler validation. Serde deserialization
-alone does not enforce string patterns, URL rules, or catalog ID uniqueness.
-The implementation must enforce those constraints before it changes state.
+Repeat DELETE to resume cleanup or confirm completion after a storage error.
 
 ### Registration identity decision
 
 The public API exposes a read-only opaque `registrationId`. It stays stable
 through replacement and changes after deletion followed by recreation.
-Consumers must not parse it or read internal labels to obtain an identity.
 It is not a configuration revision, authorization token, or conditional-write
 precondition.
+
+Consumers must not parse `registrationId` or read internal labels to obtain
+an identity.
 
 The maintainer approved this decision on 2026-11-19 for the identity contract
 required by issues #3 and #8. Operators and other consumers can use this identity
 to distinguish replacement from deletion followed by recreation.
-
-### Reservation storage
-
-Core reserves the forward name and both derived namespaces before discovery.
-The base must contain 1 to 51 lowercase ASCII letters, digits, or hyphens. It
-must start and end with a letter or digit. An existing namespace conflicts with
-a new reservation even when the namespace is empty.
-
-Wanaku persists ownership and lifecycle state as internal namespace labels.
-Both namespaces carry the same forward name, base, and registration identity.
-The forward carries that base and identity when discovery publishes it. This
-lets Core detect a reservation before publication and retain it during cleanup.
-
-Core checks ownership again before reconnect publishes a discovery result.
-Wanaku checks that the registration and its bindings stayed current during
-discovery. Bootstrap and raw forward and namespace operations cannot overwrite
-reserved ownership metadata.
 
 ## Product catalog
 
@@ -135,18 +124,43 @@ availability.
 
 ## Raw Wanaku management APIs
 
-Keep the upstream schema separate from the RHAF schema. The raw forward routes
-used by the UI are `/api/v1/forwards` and `/api/v1/forwards/{name}`. Use the
-Wanaku revision pinned in [`Cargo.toml`](../Cargo.toml) when consuming the raw
-APIs. At that revision, see `server/src/openapi.rs` for the schema source and
+The UI uses the raw forward routes `/api/v1/forwards` and
+`/api/v1/forwards/{name}`.
+
+Keep the upstream schema separate from the RHAF schema when consuming the raw
+APIs. Use the Wanaku revision pinned in [`Cargo.toml`](../Cargo.toml). At that
+revision, see `server/src/openapi.rs` for the schema source and
 `ui/admin/openapi.json` for the consumer snapshot.
 
 The upstream specification also describes operations that Core can restrict or
 disable. It does not establish permission to bypass the RHAF lifecycle for
 managed records. Core protects reservation metadata on the raw forward and
-namespace routes. Core returns 409 for raw writes that affect an RHAF-managed
-namespace, including tool, resource, and prompt mutations. During deletion,
-use raw DELETE to remove a blocking non-WASM tool, resource, or prompt with
-no forward owner. Reads and writes to unmanaged namespaces continue to use
-Wanaku. The tool-handler collection update replaces the complete binding set,
-so it conflicts if it would change managed bindings.
+namespace routes. Bootstrap also preserves reserved ownership metadata.
+Core returns 409 for raw writes that affect an RHAF-managed namespace,
+including tool, resource, and prompt mutations. Reads and writes to unmanaged
+namespaces continue to use Wanaku. The tool-handler collection update replaces
+the complete binding set, so it conflicts if the update would change managed
+bindings.
+
+During deletion, use raw DELETE to remove a blocking non-WASM tool, resource,
+or prompt with no forward owner.
+
+## Implementation requirements
+
+Core must enforce schema constraints before it changes state. Core must
+validate string patterns, URL rules, and catalog ID uniqueness in addition to
+Serde deserialization.
+
+Core must reserve the forward name and both derived namespaces before
+discovery. To let Core detect the reservation before publication and retain it
+during cleanup, Wanaku must persist ownership and lifecycle state as internal
+namespace labels. Wanaku must record the same forward name, base, and
+registration identity on both namespaces. Wanaku must include that base and
+identity on the forward when it publishes the discovery result.
+
+Core must check ownership again before reconnect publishes a discovery result.
+Wanaku must confirm that the registration and its bindings remain current
+through discovery before publishing the result.
+
+Core must persist the deletion marker before it removes the forward and its
+discovered capabilities. Core must remove the conventional namespace last.

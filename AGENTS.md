@@ -85,6 +85,11 @@ Use ASD-STE100 Simplified Technical English for procedures, commands,
 configuration, rules, and operational behavior. Use natural technical English
 for introductions and other reader-facing content.
 
+Use "must" only for a requirement on a reader or implementer. Name who is
+responsible. Use present tense for guaranteed behavior and results. Put API
+behavior and implementation requirements in separate paragraphs. Collect
+implementation requirements in a dedicated section.
+
 Use short, direct sentences and active voice. Put one instruction in each
 sentence. Keep terminology consistent. Preserve commands, URLs, identifiers,
 product names, and technical meaning when editing documentation.
