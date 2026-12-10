@@ -2,6 +2,8 @@
 
 ## Run workspace checks
 
+Install the workspace test requirements in [Prerequisites](prerequisites.md).
+
 ```bash
 cargo test --workspace --locked
 cargo fmt --all --check
@@ -39,9 +41,9 @@ cargo openapi --check crates/rhaf-api/openapi.json
 Core and its integration harness are written in Rust. Use the standard
 `cargo test --workspace --locked` command for the regular workspace tests.
 
-To run the optional end-to-end checks against a separate MCP server, build
-the controlled fixture from [rhaf-portal-tests](https://github.com/rhaf-ai/rhaf-portal-tests).
-That external fixture requires JDK 21 or later and Maven 3.9 or later.
+For the optional end-to-end checks, install the integration test requirements
+in [Prerequisites](prerequisites.md).
+Build the controlled fixture from [rhaf-portal-tests](https://github.com/rhaf-ai/rhaf-portal-tests).
 The Rust harness starts the fixture JAR as a separate process. The HTTPS
 check uses the JDK's `keytool` to create a temporary certificate.
 

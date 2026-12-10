@@ -22,9 +22,7 @@ This README is for developers who build and test Core and operators who run it.
 
 ## Quick start
 
-Install Rust through rustup. The repository pins Rust 1.96.0 in
-`rust-toolchain.toml`. Before the first build, install a C/C++ compiler,
-CMake, Make, pkg-config, Git, and OpenSSL development libraries.
+Install the build and run requirements in [Prerequisites](docs/prerequisites.md).
 
 ```bash
 cargo build --workspace --locked
