@@ -68,12 +68,21 @@ impl Lifecycle {
         mode: WriteMode,
     ) -> Result<(WriteOutcome, Forward), WriteError> {
         // Keep publication and the response view together while waiting for the registry flush.
-        let commit = self.commit_guard().await;
+        let mut commit = self.commit_guard().await;
         let registry = self.registry();
         if commit.deletions.contains_key(&registration.forward) {
             return Err(LifecycleError::Conflict.into());
         }
-        let outcome = Box::pin(self.publish(&registration, discovery, *result, mode)).await?;
+        let outcome = Box::pin(self.publish(&registration, discovery, *result, mode)).await;
+        if outcome.is_err()
+            && mode == WriteMode::Create
+            && registry.get_forward(&registration.forward).is_none()
+        {
+            commit
+                .unconfirmed_creates
+                .insert(registration.id().to_owned());
+        }
+        let outcome = outcome?;
         wait_for_persistence(registry.clone()).await?;
         Ok((outcome, registration.view(registry)?))
     }
@@ -164,18 +173,22 @@ impl Lifecycle {
     ) -> Result<WriteOutcome, WriteError> {
         let registry = self.registry();
         validate_discovery(registry, request.target())?;
-        if mode == WriteMode::Replace && result.is_ok() {
+        if mode == WriteMode::Create {
+            self.attach_progressive(registration, REGISTERING).await?;
+        } else if result.is_ok() {
             self.attach_progressive(registration, super::ACTIVE).await?;
         }
         match (mode, publish_discovery(registry, request, result)) {
             (WriteMode::Replace, Ok(_)) => Ok(WriteOutcome::Replaced),
             (WriteMode::Create, Ok(_)) => {
-                self.attach_progressive(registration, REGISTERING).await?;
                 registration.mark_active(registry)?;
                 Ok(WriteOutcome::Created)
             }
             (WriteMode::Create, Err(ForwardPublicationError::Stale(_))) => {
                 registration.mark_failed(registry)?;
+                if let Some(host) = &self.progressive {
+                    Box::pin(host.detach(registration)).await?;
+                }
                 Ok(WriteOutcome::CleanupPending)
             }
             (_, Err(error)) => Err(error.into()),

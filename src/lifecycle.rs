@@ -103,6 +103,8 @@ pub enum LifecycleError {
     ReservedLabel,
     #[error("forward or namespace ownership conflict")]
     Conflict,
+    #[error("cannot update progressive tool handlers")]
+    Attachment,
     #[error("cannot write lifecycle metadata: {0}")]
     Registry(String),
 }
@@ -161,8 +163,20 @@ impl Lifecycle {
         state: &str,
     ) -> Result<(), LifecycleError> {
         if let Some(host) = &self.progressive {
-            registration.repair_peer(self.registry(), state)?;
-            Box::pin(host.attach(self.registry(), registration)).await?;
+            let registry = self.registry();
+            let name = registration.progressive_namespace();
+            let previous = registry.get_namespace(&name);
+            registration.repair_peer(registry, state)?;
+            if let Err(error) = Box::pin(host.attach(registry, registration)).await {
+                if previous
+                    .as_ref()
+                    .and_then(|entry| label(&entry.labels, STATE))
+                    != Some(state)
+                {
+                    restore_peer(registry, &name, previous)?;
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -623,6 +637,18 @@ fn validate_publication(
         _ => false,
     };
     allowed.then_some(()).ok_or(LifecycleError::Conflict)
+}
+
+fn restore_peer(
+    registry: &RuntimeRegistry,
+    name: &str,
+    previous: Option<NamespaceEntry>,
+) -> Result<(), LifecycleError> {
+    match previous {
+        Some(entry) => registry.try_register_namespace(entry),
+        None => registry.try_remove_namespace(name).map(|_| ()),
+    }
+    .map_err(LifecycleError::Registry)
 }
 
 fn label<'a>(labels: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {

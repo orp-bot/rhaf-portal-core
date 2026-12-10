@@ -355,3 +355,24 @@ fn register_tool(registry: &impl ToolRegistry, namespace: &str, kind: &str) -> a
     registry.register_tool(tool);
     Ok(())
 }
+
+#[tokio::test]
+async fn managed_reconciliation_is_private_to_the_runtime() {
+    let registry = RuntimeRegistry::new();
+    let feature = ToolHandlerFeature::new(registry.clone());
+    let service = service_with_features(registry, vec![Box::new(feature)]);
+    let headers = HeaderMap::new();
+    for path in ["/api/v1/tool-handlers", "/api/v1/tool-handlers/"] {
+        let context = HttpContext::new(
+            wanaku_feature_tool_handler::state::RECONCILE_METHOD,
+            path,
+            None,
+            Some("[]"),
+            &headers,
+        );
+        assert_eq!(
+            service.dispatch(&context).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}
