@@ -75,17 +75,14 @@ fn schema_covers_constraints() -> Result<(), serde_json::Error> {
 }
 
 #[test]
-fn examples_match_wire_types_and_deletion_availability() -> Result<(), serde_json::Error> {
+fn examples_match_wire_types_and_unknown_availability() -> Result<(), serde_json::Error> {
     let document: Value = serde_json::from_slice(rhaf_api::OPENAPI_JSON)?;
-    for (status, example, available) in [
-        ("202", "pendingCleanup", Some(true)),
-        ("200", "completed", None),
-    ] {
+    for (status, example) in [("202", "pendingCleanup"), ("200", "completed")] {
         let value = document["paths"]["/api/rhaf/v1/forwards/{name}"]["delete"]["responses"]
             [status]["content"]["application/json"]["examples"][example]["value"]
             .clone();
         let response: Response<Forward> = serde_json::from_value(value)?;
-        assert_eq!(response.data.available, available);
+        assert!(response.data.available.is_none());
     }
     for example in ["loaded", "absent", "invalid"] {
         let value = document["paths"]["/api/rhaf/v1/catalog"]["get"]["responses"]["200"]["content"]

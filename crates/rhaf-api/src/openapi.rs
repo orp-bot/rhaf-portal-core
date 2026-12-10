@@ -122,7 +122,7 @@ fn forward_example(state: &str, available: Option<bool>) -> serde_json::Value {
 )]
 fn add_examples(document: &mut serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
     let success = forward_example("active", Some(true));
-    let pending = forward_example("deleting", Some(true));
+    let pending = forward_example("deleting", None);
     let failed = forward_example("failedRegistrationCleanup", Some(false));
     let examples = [
         (
@@ -159,14 +159,14 @@ fn add_examples(document: &mut serde_json::Value) -> Result<(), Box<dyn std::err
             "/api/rhaf/v1/forwards/{name}",
             "get",
             "404",
-            json!({"missing": {"value": {"data": null, "error": "forward registration not found"}}}),
+            json!({"missing": {"value": {"data": null, "error": "Registration not found"}}}),
         ),
         (
             "/api/rhaf/v1/catalog",
             "get",
             "200",
             json!({
-                "loaded": {"value": {"data": {"status": "loaded", "products": [{"id": "jolokia", "displayName": "Jolokia", "links": [{"label": "Documentation", "url": "https://jolokia.example.test/"}]}], "message": null}, "error": null}},
+                "loaded": {"value": {"data": {"status": "loaded", "products": [{"id": "jolokia", "displayName": "Jolokia", "links": [{"label": "Documentation", "url": "https://jolokia.org/"}]}], "message": null}, "error": null}},
                 "absent": {"value": {"data": {"status": "absent", "products": [], "message": null}, "error": null}},
                 "invalid": {"value": {"data": {"status": "invalid", "products": [], "message": "Catalog validation failed"}, "error": null}}
             }),

@@ -216,6 +216,7 @@ Restart Core with the same data directory. Keep the MCP endpoint reachable.
 
 Send DELETE to remove the registration. The fixture tool blocks namespace
 cleanup, so Core returns 202. The request has no body.
+The OpenAPI example shows unknown availability. Core can retain the last known value.
 
 ```bash
 curl --include --request DELETE http://core.example.test:8080/api/rhaf/v1/forwards/jolokia
@@ -227,7 +228,7 @@ HTTP `202`
 {
   "data": {
     "address": "https://mcp.example.test/mcp",
-    "available": true,
+    "available": null,
     "conventionalNamespace": "jolokia-all",
     "credentialBindings": {},
     "labels": {},
@@ -284,6 +285,7 @@ HTTP `200`
 
 Read the forward after deletion completes to see the error envelope. The request
 has no body.
+The example uses the published OpenAPI message. Core can return `forward registration not found`.
 
 ```bash
 curl --include --request GET http://core.example.test:8080/api/rhaf/v1/forwards/jolokia
@@ -294,7 +296,7 @@ HTTP `404`
 ```json
 {
   "data": null,
-  "error": "forward registration not found"
+  "error": "Registration not found"
 }
 ```
 
@@ -320,6 +322,7 @@ availability.
 
 Read the catalog after Core starts with a valid catalog that contains the
 example product. The request has no body.
+The documentation link uses a placeholder host.
 
 ```bash
 curl --include --request GET http://core.example.test:8080/api/rhaf/v1/catalog
