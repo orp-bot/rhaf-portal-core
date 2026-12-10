@@ -7,6 +7,7 @@ RUN dnf install -y gcc gcc-c++ git openssl-devel pkgconf-pkg-config cmake make \
     && dnf clean all
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.96.0
 ENV PATH="/root/.cargo/bin:${PATH}"
+RUN rustup target add wasm32-wasip2
 
 FROM rust-base AS builder
 WORKDIR /src
@@ -25,6 +26,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p rhaf-portal-core -p rhaf-api
 
+COPY build.rs ./
 COPY src src
 # Ensure Cargo rebuilds the real sources after the cache build.
 RUN touch src/main.rs
