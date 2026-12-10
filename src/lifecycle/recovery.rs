@@ -6,13 +6,11 @@ use wanaku_types::registry::{ForwardEntry, ForwardRegistry, NamespaceEntry, Name
 
 use crate::reconnect::discover_at_startup;
 
-use super::write::{begin_discovery, publish, valid_address, wait_for_persistence};
+use super::write::{begin_discovery, valid_address, wait_for_persistence};
 use super::{
     ACTIVE, DELETING, FAILED, INTENT, Lifecycle, LifecycleError, REGISTERING, Registration, STATE,
     WriteError, WriteMode, label, namespace_has_contents, namespace_is_occupied, reservation_owner,
 };
-
-type PeerRepair = (String, Option<NamespaceEntry>);
 
 impl Lifecycle {
     /// Reconcile the loaded registry before listeners or reconnect can modify it.
@@ -30,32 +28,43 @@ impl Lifecycle {
 
     /// Progressive repair is optional once conventional startup is durable.
     pub async fn repair_presentation(&self) {
-        let _guard = self.commit_guard().await;
+        let guard = self.commit_guard().await;
         let registry = self.registry();
-        let mut repairs = Vec::new();
         for namespace in registry.list_namespaces() {
-            match self.repair_active(&namespace) {
-                Ok(Some(repair)) => repairs.push(repair),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(namespace = %namespace.name, %error, "progressive namespace repair failed");
-                }
+            let Some(registration) = active_registration(registry, &namespace) else {
+                continue;
+            };
+            if guard.deletion_pending(&registration.forward) {
+                continue;
+            }
+            if let Err(error) = Box::pin(self.restore_facade(&registration)).await {
+                tracing::warn!(namespace = %namespace.name, %error, "progressive repair failed");
             }
         }
-        if !repairs.is_empty()
+    }
+
+    async fn restore_facade(&self, registration: &Registration) -> Result<(), WriteError> {
+        let registry = self.registry();
+        let name = registration.progressive_namespace();
+        let previous = registry.get_namespace(&name);
+        registration.repair_peer(registry, ACTIVE)?;
+        if previous
+            .as_ref()
+            .and_then(|entry| label(&entry.labels, STATE))
+            != Some(ACTIVE)
             && let Err(error) = wait_for_persistence(registry.clone()).await
         {
-            tracing::warn!(%error, "cannot persist progressive namespace repair");
-            for (name, previous) in repairs {
-                let reverted = match previous {
-                    Some(namespace) => registry.try_register_namespace(namespace),
-                    None => registry.try_remove_namespace(&name).map(|_| ()),
-                };
-                if let Err(error) = reverted {
-                    tracing::warn!(namespace = %name, %error, "cannot revert progressive namespace repair");
-                }
+            let reverted = match previous {
+                Some(namespace) => registry.try_register_namespace(namespace),
+                None => registry.try_remove_namespace(&name).map(|_| ()),
+            };
+            if let Err(error) = reverted {
+                tracing::warn!(namespace = %name, %error, "cannot revert progressive namespace repair");
             }
+            return Err(error);
         }
+        Box::pin(self.attach_progressive(registration, ACTIVE)).await?;
+        Ok(())
     }
 
     async fn resume(
@@ -123,13 +132,14 @@ impl Lifecycle {
             .await
             .map_err(|_| LifecycleError::Registry("startup discovery task failed".to_owned()))?;
         let (discovery, result, _) = *probe;
-        publish(
-            registry,
+        let _commit = self.commit_guard().await;
+        Box::pin(self.publish(
             registration,
             discovery,
             result.map_err(|failure| failure.message),
             WriteMode::Create,
-        )?;
+        ))
+        .await?;
         Ok(())
     }
 
@@ -150,29 +160,6 @@ impl Lifecycle {
             }
         }
         Ok(())
-    }
-
-    fn repair_active(&self, namespace: &NamespaceEntry) -> Result<Option<PeerRepair>, WriteError> {
-        let Some(registration) = owned_registration(namespace).filter(|registration| {
-            namespace.name == registration.conventional_namespace()
-                && label(&namespace.labels, STATE) == Some(ACTIVE)
-        }) else {
-            return Ok(None);
-        };
-        let registry = self.registry();
-        if Registration::lookup(registry, &registration.forward)?.as_ref() != Some(&registration)
-            || registry.get_forward(&registration.forward).is_none()
-        {
-            return Ok(None);
-        }
-        let name = registration.progressive_namespace();
-        let previous = registry.get_namespace(&name);
-        registration.repair_peer(registry, ACTIVE)?;
-        Ok((previous
-            .as_ref()
-            .and_then(|peer| label(&peer.labels, STATE))
-            != Some(ACTIVE))
-        .then_some((name, previous)))
     }
 }
 
@@ -202,6 +189,21 @@ impl Registration {
             .try_register_namespace(peer)
             .map_err(LifecycleError::Registry)
     }
+}
+
+fn active_registration(
+    registry: &RuntimeRegistry,
+    namespace: &NamespaceEntry,
+) -> Option<Registration> {
+    let registration = owned_registration(namespace)?;
+    (namespace.name == registration.conventional_namespace()
+        && label(&namespace.labels, STATE) == Some(ACTIVE)
+        && Registration::lookup(registry, &registration.forward)
+            .ok()?
+            .as_ref()
+            == Some(&registration)
+        && registry.get_forward(&registration.forward).is_some())
+    .then_some(registration)
 }
 
 fn owned_registration(namespace: &NamespaceEntry) -> Option<Registration> {

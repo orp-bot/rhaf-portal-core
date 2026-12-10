@@ -4678,6 +4678,7 @@ version = "0.1.0-dev"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bytes",
  "clap",
  "form_urlencoded",
  "http",
@@ -4685,6 +4686,7 @@ dependencies = [
  "nix 0.32.0",
  "percent-encoding",
  "praxis-proxy-core",
+ "praxis-proxy-filter",
  "praxis-proxy-protocol",
  "praxis-proxy-tls",
  "quixotic-plecostomus-core",
