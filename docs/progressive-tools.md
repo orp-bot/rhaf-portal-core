@@ -2,10 +2,10 @@
 
 ## Build the progressive tool component
 
-Install the WebAssembly target and build the guest component.
+Install the WASM requirements in [Prerequisites](../README.md#prerequisites).
+Build and precompile the guest component:
 
 ```bash
-rustup target add wasm32-wasip2
 cargo build --locked --release --target wasm32-wasip2 -p rhaf-progressive
 cargo precompile-progressive target/wasm32-wasip2/release/rhaf_progressive.wasm
 ```
@@ -33,6 +33,8 @@ Use the portable `.wasm` with the pinned Wanaku handler loader. The guest uses W
 The guest places search and describe results in MCP `structuredContent`.
 
 ## Attach the progressive tools
+
+Install the example requirements in [Prerequisites](../README.md#prerequisites).
 
 ### Prepare the component and settings
 
