@@ -16,4 +16,4 @@ This rule file contains project-specific metadata used by OSS Helper commands.
 
 ## Version
 
-1e25ac328876432cda1ca094a8cf41346f6b78f8
+4172df65e39f202bf99e3bd94b25a7630ba205d0

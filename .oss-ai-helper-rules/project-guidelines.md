@@ -18,6 +18,12 @@ This rule file contains branching, commit, PR, and task-finding conventions for 
 - **Find-task intermediate:** _(none)_
 - **Scope-too-large redirect:** create a GitHub issue before implementation
 
+## Documentation PR checks
+
+- Run `lychee` locally. Use the arguments in the [link-check workflow](../.github/workflows/lychee-links.yml).
+- Compare API examples with the [OpenAPI snapshot](../crates/rhaf-api/openapi.json).
+  Check the methods, paths, fields, and response codes in each example.
+
 ## Version
 
-1e25ac328876432cda1ca094a8cf41346f6b78f8
+4172df65e39f202bf99e3bd94b25a7630ba205d0

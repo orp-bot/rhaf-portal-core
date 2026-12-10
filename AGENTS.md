@@ -89,4 +89,16 @@ Use short, direct sentences and active voice. Put one instruction in each
 sentence. Keep terminology consistent. Preserve commands, URLs, identifiers,
 product names, and technical meaning when editing documentation.
 
-Documentation must be written in goal-oriented style. When writing documentation, always consider the audience.
+Write for the reader's goal and audience.
+
+- Limit sentences to 20 words. Use a list or table for multiple conditions in a sentence or paragraph.
+  Put each condition in a separate list item or table row.
+- Describe behavior directly in the README. Use tracking issue links only as pointers. Remove or update each link when its issue closes.
+- Use "must" only for a requirement. Name who is responsible. Use present tense for guaranteed behavior.
+- Put API behavior and implementation requirements in separate paragraphs.
+- Define each term at first use or link to its glossary entry. Avoid internal jargon in reader-facing text.
+- Keep the README short. Put reference, operations, and maintainer content in `docs/`. Follow the tracked-file move rule above.
+- Show each command or security rule once. Link to that source from other locations.
+- Use placeholders for architecture, host, and tag values. Label fixed values when an example needs them.
+
+Follow the [documentation PR checks](.oss-ai-helper-rules/project-guidelines.md#documentation-pr-checks) before opening a documentation pull request.
