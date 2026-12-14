@@ -25,8 +25,8 @@ Dependabot checks Cargo dependencies and GitHub Actions weekly.
 ## Integration test workflow
 
 The reusable `Integration Tests` workflow runs after the PR build, lint, and
-container jobs succeed. It checks out `main` from `rhaf-portal-tests` and runs the
-Java integration suite against the Core binary built from the PR's merge
-revision. The job summary records the tests commit. The Java build also packages
-the fixture for the Rust integration check. The workflow uploads
+container jobs succeed. The workflow checks out a pinned revision of
+`rhaf-portal-tests`. It runs the Java integration suite against the Core binary
+from the PR's merge revision. The job summary records the tests commit.
+The Java build also packages the fixture for the Rust integration check. The workflow uploads
 `portal-integration-evidence` and `runtime-integration-evidence`.
