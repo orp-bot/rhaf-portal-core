@@ -1,5 +1,5 @@
 diff --git a/infra/src/registry.rs b/infra/src/registry.rs
-index cd5961583..746fa5b9c 100644
+index cd59615..3304523 100644
 --- a/infra/src/registry.rs
 +++ b/infra/src/registry.rs
 @@ -342,6 +342,8 @@ impl RuntimeRegistry {
@@ -11,7 +11,7 @@ index cd5961583..746fa5b9c 100644
          if changed.is_some() {
              self.persist();
          }
-@@ -1472,6 +1474,139 @@ impl BindingRegistry for RuntimeRegistry {
+@@ -1472,6 +1474,161 @@ impl BindingRegistry for RuntimeRegistry {
  mod tests {
      use super::*;
 
@@ -20,6 +20,7 @@ index cd5961583..746fa5b9c 100644
 +        BeforeLock,
 +        AfterSnapshot,
 +        AfterMutation,
++        BeforeApply,
 +    }
 +
 +    type EnablementHook = (EnablementStage, Box<dyn FnOnce()>);
@@ -111,6 +112,9 @@ index cd5961583..746fa5b9c 100644
 +
 +        let (paused, at_boundary) = mpsc::channel();
 +        let (release, resume) = mpsc::channel();
++        let (checked, before_apply) = mpsc::channel();
++        let publication_first = pause_at == EnablementStage::AfterSnapshot;
++        let owner = registry.clone();
 +        scope(|threads| {
 +            let first = threads.spawn(move || {
 +                ENABLEMENT_HOOK.set(Some((
@@ -120,6 +124,18 @@ index cd5961583..746fa5b9c 100644
 +                        resume
 +                            .recv_timeout(Duration::from_secs(5))
 +                            .expect("contender must reach the lock");
++                        if publication_first {
++                            ENABLEMENT_HOOK.set(Some((
++                                EnablementStage::BeforeApply,
++                                Box::new(move || {
++                                    assert!(
++                                        matches!(owner.namespace_lock.try_lock(), Err(TryLockError::WouldBlock)),
++                                        "publisher released the namespace lock before applying tools"
++                                    );
++                                    checked.send(()).expect("allow contender to acquire the lock");
++                                }),
++                            )));
++                        }
 +                    }),
 +                )));
 +                first();
@@ -139,6 +155,12 @@ index cd5961583..746fa5b9c 100644
 +                            Err(TryLockError::WouldBlock)
 +                        ));
 +                        release.send(()).expect("resume first writer");
++                        // Keep this writer off the mutex until the publisher checks it.
++                        if publication_first {
++                            before_apply
++                                .recv_timeout(Duration::from_secs(5))
++                                .expect("publisher must check its lock before applying tools");
++                        }
 +                    }),
 +                )));
 +                second();
@@ -152,10 +174,10 @@ index cd5961583..746fa5b9c 100644
          ToolEntry {
              name: "test-tool".to_owned(),
 diff --git a/infra/src/registry/forward_publication.rs b/infra/src/registry/forward_publication.rs
-index 4082a507f..5bbf5ed17 100644
+index 4082a50..be38bba 100644
 --- a/infra/src/registry/forward_publication.rs
 +++ b/infra/src/registry/forward_publication.rs
-@@ -414,6 +414,8 @@ impl RuntimeRegistry {
+@@ -414,10 +414,14 @@ impl RuntimeRegistry {
                  prompt.enabled = enabled;
              },
          );
@@ -164,8 +186,14 @@ index 4082a507f..5bbf5ed17 100644
          target.status_message = skipped_status(namespace, &skipped);
          target.server_info = discovered.server_info;
          target.available = true;
+         let _publication = self.lock_forward_publication();
++        #[cfg(test)]
++        super::tests::reach_enablement_stage(super::tests::EnablementStage::BeforeApply);
+         let counts = PublishedCounts {
+             tools: tools.apply(&self.tools),
+             resources: resources.apply(&self.resources),
 diff --git a/infra/src/registry/virtual_namespaces.rs b/infra/src/registry/virtual_namespaces.rs
-index 5d3ef73ae..6a16e9429 100644
+index 5d3ef73..6a16e94 100644
 --- a/infra/src/registry/virtual_namespaces.rs
 +++ b/infra/src/registry/virtual_namespaces.rs
 @@ -11,6 +11,8 @@ use super::{ForwardChanges, RuntimeRegistry};
