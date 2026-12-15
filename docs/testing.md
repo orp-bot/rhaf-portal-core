@@ -54,15 +54,12 @@ the test patch for the new revision.
 For the optional end-to-end checks, install the integration test requirements
 in [Prerequisites](prerequisites.md).
 Build the controlled fixture from [rhaf-portal-tests](https://github.com/rhaf-ai/rhaf-portal-tests).
-Replace `PORTAL_TESTS_REVISION` with the revision in the
-[integration test workflow](../.github/workflows/integration-tests.yml).
 The Rust harness starts the fixture JAR as a separate process. The HTTPS
 check uses the JDK's `keytool` to create a temporary certificate.
 
 ```bash
 cargo build --workspace --locked
-git clone https://github.com/rhaf-ai/rhaf-portal-tests.git /tmp/rhaf-portal-tests
-git -C /tmp/rhaf-portal-tests checkout --detach PORTAL_TESTS_REVISION
+git clone --branch main https://github.com/rhaf-ai/rhaf-portal-tests.git /tmp/rhaf-portal-tests
 mvn -B -f /tmp/rhaf-portal-tests/pom.xml -pl fixtures/fixture-quarkus-mcp-server -am package -DskipTests
 RHAF_MCP_FIXTURE_JAR=/tmp/rhaf-portal-tests/fixtures/fixture-quarkus-mcp-server/target/quarkus-app/quarkus-run.jar \
 RHAF_MCP_FIXTURE_REVISION="$(git -C /tmp/rhaf-portal-tests rev-parse HEAD)" \

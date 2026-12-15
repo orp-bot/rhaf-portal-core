@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: rhaf-ai/rhaf-portal-tests
-          ref: 2e11397b1e9ba93d336244281e4cbec5c70243c4
+          ref: refs/heads/main
           path: portal-tests-checkout
           persist-credentials: false
       - name: Record the Portal tests revision
