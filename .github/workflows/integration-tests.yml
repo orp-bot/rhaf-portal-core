@@ -59,10 +59,11 @@ jobs:
         working-directory: portal-tests-checkout
         run: |
           mvn -B --no-transfer-progress verify -Pcore-integration \
-            -Dcore.binary="$GITHUB_WORKSPACE/target/debug/rhaf-portal-core"
+            -Dcore.binary="$GITHUB_WORKSPACE/target/debug/rhaf-portal-core" \
+            -Dcore.openapi="$GITHUB_WORKSPACE/crates/rhaf-api/openapi.json"
       - name: Verify the embedded runtime
         env:
-          RHAF_MCP_FIXTURE_JAR: ${{ github.workspace }}/portal-tests-checkout/fixtures/test-mcp-server/target/quarkus-app/quarkus-run.jar
+          RHAF_MCP_FIXTURE_JAR: ${{ github.workspace }}/portal-tests-checkout/fixtures/fixture-quarkus-mcp-server/target/quarkus-app/quarkus-run.jar
           RHAF_MCP_FIXTURE_REVISION: ${{ steps.fixture.outputs.revision }}
         run: cargo test --locked --test runtime_integration -- --ignored --nocapture
       - name: Upload runtime integration evidence
