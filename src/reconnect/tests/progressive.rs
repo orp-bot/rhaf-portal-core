@@ -216,7 +216,36 @@ async fn startup_retries_attachment_for_available_forward() -> Result<()> {
 }
 
 #[tokio::test]
-async fn failed_repair_still_publishes_denial_and_pauses_retries() -> Result<()> {
+async fn transport_failure_skips_repair_and_advances_backoff() -> Result<()> {
+    let registry = RuntimeRegistry::new();
+    let directory = tempfile::tempdir()?;
+    let gate = FailUpdate::default();
+    let (runtime, _) = runtime_with_gate(&registry, directory.path(), gate.clone())?;
+    reserve(&runtime.lifecycle).await?;
+    gate.0.store(true, Ordering::SeqCst);
+    let mut previous = None;
+    for expected in [2, 4] {
+        let mut retry = runtime
+            .refresh("remote", previous)
+            .await
+            .context("missing transport retry")?;
+        let entry = registry.get_forward("remote").context("stored forward")?;
+        let status = entry.status_message.context("missing transport error")?;
+        assert_ne!(status, "offline");
+        assert_eq!(retry.forward.status_message, Some(status));
+        assert!(gate.0.load(Ordering::SeqCst));
+        assert!(!retry.ready(tokio::time::Instant::now(), runtime.interval));
+        assert_eq!(
+            super::make_retry_due(&mut retry, runtime.interval)?,
+            expected
+        );
+        previous = Some(retry);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn denial_skips_repair_and_pauses_retries() -> Result<()> {
     let registry = RuntimeRegistry::new();
     let directory = tempfile::tempdir()?;
     let gate = FailUpdate::default();
@@ -236,7 +265,7 @@ async fn failed_repair_still_publishes_denial_and_pauses_retries() -> Result<()>
     .await
     .context("denial publication")?;
     assert!(denied);
-    assert!(!gate.0.load(Ordering::SeqCst));
+    assert!(gate.0.load(Ordering::SeqCst));
     let entry = registry.get_forward("remote").context("stored forward")?;
     assert!(!entry.available && super::auth_failure(&entry));
     let retry = runtime.refresh("remote", None).await.context("retry")?;

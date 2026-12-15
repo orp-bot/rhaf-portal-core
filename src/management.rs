@@ -27,7 +27,7 @@ use wanaku_types::registry::{
     ResourceRegistry, ToolEntry, ToolRegistry,
 };
 
-use rhaf_portal_core::progressive::{GENERATED_OWNER, same_binding};
+use rhaf_portal_core::progressive::same_binding;
 
 const MAX_BODY_BYTES: usize = 1_048_576;
 const RESERVED_RECORD: &str = "record is reserved by the RHAF lifecycle";
@@ -477,8 +477,9 @@ fn handler_snapshot_conflicts(
     proposed: &[HandlerDefinition],
 ) -> bool {
     let managed = |binding: &HandlerDefinition| {
-        binding.tool.labels.contains_key(GENERATED_OWNER)
-            || reservations.protects_namespace(binding_namespace(&binding.tool))
+        // Registration reservations cover both namespaces, including pending deletion.
+        // Independent handlers can carry a legacy generated-binding label.
+        reservations.protects_namespace(binding_namespace(&binding.tool))
             || binding
                 .allowed_namespaces
                 .iter()

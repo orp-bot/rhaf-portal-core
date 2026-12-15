@@ -20,7 +20,12 @@ impl Harness {
     pub async fn verify_handler_lifecycle(&self) -> Result<()> {
         Box::pin(self.exercise_handler_replacements()).await?;
 
+        let snapshot = self.data_dir().join("tool-handlers.json");
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(snapshot)?)?;
+        saved[0]["tool"]["labels"]["rhaf.lifecycle/generated-binding"] = json!("legacy-owner");
+        self.save_json("data/tool-handlers.json", &saved)?;
         let second = self.start_core("handler-restart.log").await?;
+        self.verify_legacy_handler_edit().await?;
         self.verify_handler_result("replacement").await?;
         self.successful_request(Method::DELETE, BINDING, None)
             .await?;
@@ -30,6 +35,20 @@ impl Harness {
         let third = self.start_core("handler-removed.log").await?;
         ensure!(!self.http.tools(&self.mcp_url()).await?.contains("facade"));
         third.stop().await
+    }
+
+    async fn verify_legacy_handler_edit(&self) -> Result<()> {
+        let mut current = self.successful_request(Method::GET, HANDLERS, None).await?;
+        let binding = &mut current["data"][0];
+        let label = "rhaf.lifecycle/generated-binding";
+        ensure!(binding["tool"]["labels"][label] == "legacy-owner");
+        binding["tool"]["description"] = json!("Updated after upgrade");
+        self.install_handler(binding).await?;
+        let edited = self.successful_request(Method::GET, BINDING, None).await?;
+        let tool = &edited["data"]["tool"];
+        ensure!(tool["description"] == "Updated after upgrade");
+        ensure!(tool["labels"][label] == "legacy-owner");
+        Ok(())
     }
 
     async fn exercise_handler_replacements(&self) -> Result<()> {
