@@ -50,8 +50,8 @@ check uses the JDK's `keytool` to create a temporary certificate.
 ```bash
 cargo build --workspace --locked
 git clone --branch main https://github.com/rhaf-ai/rhaf-portal-tests.git /tmp/rhaf-portal-tests
-mvn -B -f /tmp/rhaf-portal-tests/pom.xml -pl fixtures/test-mcp-server -am package -DskipTests
-RHAF_MCP_FIXTURE_JAR=/tmp/rhaf-portal-tests/fixtures/test-mcp-server/target/quarkus-app/quarkus-run.jar \
+mvn -B -f /tmp/rhaf-portal-tests/pom.xml -pl fixtures/fixture-quarkus-mcp-server -am package -DskipTests
+RHAF_MCP_FIXTURE_JAR=/tmp/rhaf-portal-tests/fixtures/fixture-quarkus-mcp-server/target/quarkus-app/quarkus-run.jar \
 RHAF_MCP_FIXTURE_REVISION="$(git -C /tmp/rhaf-portal-tests rev-parse HEAD)" \
 cargo test --locked --test runtime_integration -- --ignored --nocapture
 ```
