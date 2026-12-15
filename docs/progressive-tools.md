@@ -41,7 +41,7 @@ Start Core with a writable data directory. Set `search.max_results` in RHAF
 configuration to change the maximum result count. See
 [Configuration](configuration.md).
 
-### Register the forward and handlers
+### Register the forward
 
 Register a forward through the authenticated management interface. Replace the
 address in this example with the address of the MCP server as seen by Core.
@@ -51,18 +51,13 @@ management=http://127.0.0.1:8080
 curl --fail-with-body "$management/api/rhaf/v1/forwards" \
   -H 'Content-Type: application/json' \
   -d '{"name":"example-source","namespaceBase":"example","address":"https://mcp.example.com/mcp"}'
-curl --fail-with-body "$management/api/v1/namespaces" \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"example","members":["example-all","example-progressive"]}'
 ```
 
 Core creates the concrete namespaces `example-all` and
 `example-progressive`. It installs `search`, `describe`, and `invoke` from
 the bundled component. The registration ID owns all three bindings through
 refresh, replacement, and restart. Core repairs missing bindings during
-publication and startup. Remove the virtual namespace that references the
-pair before deleting the registration. Core removes the managed bindings
-during deletion.
+publication and startup. Core removes the managed bindings during deletion.
 
 Use `GET /api/v1/tool-handlers` to inspect the active handler definitions.
 If you use `PUT /api/v1/tool-handlers` to update independent handlers,
@@ -70,28 +65,21 @@ include all managed definitions unchanged. Core saves independent definitions
 in `tool-handlers.json` in the data directory. Keep independent component
 files at their registered paths across restarts.
 
-Point MCP clients to `http://127.0.0.1:8081/virtual-ns/example/mcp`. The virtual
-namespace exposes both members, subject to their configured policies. `search`
-reads its own definition to get the same maximum as its input schema.
+Point MCP clients to `http://127.0.0.1:8081/example-progressive/mcp`.
+This endpoint lists only `search`, `describe`, and `invoke`.
+Core grants these tools access to the paired `example-all` catalog.
+No virtual namespace is necessary. Virtual endpoints retain their configured membership restrictions.
 
-The host allows a handler to access a namespace only when both the handler's
-grants and the MCP request scope include it. A request to the concrete
-progressive endpoint has scope only for `example-progressive`. Use the virtual
-endpoint with both namespaces as members so the handler can access tools in
-`example-all`.
-
-List the tools to check for `example-progressive/search`,
-`example-progressive/describe`, and `example-progressive/invoke`. Call
-`search` to check the structured response.
+List the tools and call `search` to check the structured response.
 
 ```bash
-endpoint=http://127.0.0.1:8081/virtual-ns/example/mcp
+endpoint=http://127.0.0.1:8081/example-progressive/mcp
 curl --fail-with-body "$endpoint" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 curl --fail-with-body "$endpoint" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"example-progressive/search","arguments":{}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{}}}'
 ```
 
 Target calls use the same validation, governance, audit, and credential broker

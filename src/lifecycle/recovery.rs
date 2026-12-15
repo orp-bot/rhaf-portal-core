@@ -218,7 +218,7 @@ fn active_registration(
     .then_some(registration)
 }
 
-fn owned_registration(namespace: &NamespaceEntry) -> Option<Registration> {
+pub(super) fn owned_registration(namespace: &NamespaceEntry) -> Option<Registration> {
     let registration = Registration::from_labels(reservation_owner(namespace)?, &namespace.labels)?;
     (!namespace.is_virtual()
         && (namespace.name == registration.conventional_namespace()

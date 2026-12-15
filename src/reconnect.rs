@@ -277,7 +277,10 @@ async fn publish_probe(
     validate_refresh(registry, request.target()).ok()?;
     if let Err(error) = Box::pin(lifecycle.repair_refresh(request.target())).await {
         tracing::warn!(%error, "cannot repair progressive facade during refresh");
-        return None;
+        // A denial must pause retries even when the facade remains unavailable.
+        if !denied {
+            return None;
+        }
     }
     let previous_status = request.target().status_message.clone();
     // Wanaku checks the request generation before publishing either outcome.

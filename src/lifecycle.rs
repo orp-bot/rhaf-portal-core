@@ -409,6 +409,11 @@ impl Registration {
                 .any(|forward| conflicts(&forward.labels))
     }
 
+    pub(crate) fn from_marker(namespace: &NamespaceEntry) -> Option<Self> {
+        recovery::owned_registration(namespace)
+            .filter(|registration| namespace.name == registration.conventional_namespace())
+    }
+
     pub fn lookup(
         registry: &RuntimeRegistry,
         forward: &str,
@@ -416,13 +421,8 @@ impl Registration {
         let mut markers = registry
             .list_namespaces()
             .into_iter()
-            .filter_map(|namespace| {
-                if reservation_owner(&namespace) != Some(forward) || namespace.is_virtual() {
-                    return None;
-                }
-                let registration = Self::from_labels(forward, &namespace.labels)?;
-                (namespace.name == registration.conventional_namespace()).then_some(registration)
-            });
+            .filter(|namespace| reservation_owner(namespace) == Some(forward))
+            .filter_map(|namespace| Self::from_marker(&namespace));
         let Some(registration) = markers.next() else {
             return if protects_forward(registry, forward) {
                 Err(LifecycleError::Conflict)

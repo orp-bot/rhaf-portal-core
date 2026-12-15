@@ -49,7 +49,7 @@ pub fn prepare(
     validate_lifecycle_bootstrap(bootstrap.as_ref(), &snapshot)?;
     let component = rhaf_portal_core::progressive::install(&args.data_dir)?;
     if let Some(path) = &resources.persistence.tool_handlers {
-        rhaf_portal_core::progressive::reset_managed_snapshot(path)?;
+        rhaf_portal_core::progressive::reset_managed_snapshot(path, &snapshot.namespaces)?;
     }
     let settings = AppSettings {
         pipeline,
@@ -902,6 +902,38 @@ mod handler_restart_tests {
     use wanaku_types::registry::ToolRegistry;
 
     use super::{activate_app, assemble_app, governance, resources};
+
+    #[test]
+    fn upgrade_preserves_independent_handler_with_generated_label() -> Result<()> {
+        use rhaf_portal_core::progressive::{GENERATED_OWNER, reset_managed_snapshot};
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        let config = seed_config(path)?;
+        boot(path, &config, false)?;
+        let snapshot_path = path.join("tool-handlers.json");
+        let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&snapshot_path)?)?;
+        saved[0]["tool"]["labels"][GENERATED_OWNER] = json!("legacy-owner");
+        std::fs::write(&snapshot_path, serde_json::to_vec(&saved)?)?;
+
+        let (_, _, snapshot) = resources(path)?;
+        reset_managed_snapshot(&snapshot_path, &snapshot.namespaces)?;
+        let app = boot(path, &config, false)?;
+        assert!(
+            app.registry
+                .get_tool("owner", "example")
+                .is_some_and(|tool| {
+                    tool.labels
+                        .get(GENERATED_OWNER)
+                        .is_some_and(|owner| owner == "legacy-owner")
+                })
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(snapshot_path)?)?,
+            saved
+        );
+        Ok(())
+    }
 
     #[test]
     fn registry_publish_failure_leaves_seed_available_for_next_boot() -> Result<()> {

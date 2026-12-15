@@ -216,6 +216,35 @@ async fn startup_retries_attachment_for_available_forward() -> Result<()> {
 }
 
 #[tokio::test]
+async fn failed_repair_still_publishes_denial_and_pauses_retries() -> Result<()> {
+    let registry = RuntimeRegistry::new();
+    let directory = tempfile::tempdir()?;
+    let gate = FailUpdate::default();
+    let (runtime, _) = runtime_with_gate(&registry, directory.path(), gate.clone())?;
+    let lifecycle = &runtime.lifecycle;
+    reserve(lifecycle).await?;
+    let failure = super::super::DiscoveryFailure {
+        message: format!("{}HTTP 403", super::super::REDACTED_AUTH_PREFIX),
+        denied: true,
+    };
+    gate.0.store(true, Ordering::SeqCst);
+    let (_, denied) = super::super::publish_probe(
+        lifecycle,
+        (begin_refresh(lifecycle)?, Err(failure), false),
+        true,
+    )
+    .await
+    .context("denial publication")?;
+    assert!(denied);
+    assert!(!gate.0.load(Ordering::SeqCst));
+    let entry = registry.get_forward("remote").context("stored forward")?;
+    assert!(!entry.available && super::auth_failure(&entry));
+    let retry = runtime.refresh("remote", None).await.context("retry")?;
+    assert!(matches!(retry.schedule, super::Schedule::Paused));
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_refresh_rolls_back_peer_creation() -> Result<()> {
     let registry = RuntimeRegistry::new();
     let directory = tempfile::tempdir()?;

@@ -13,7 +13,7 @@ use wanaku_feature_tool_handler::state::RECONCILE_METHOD;
 use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_server::management::WanakuManagementService;
 use wanaku_types::feature::HttpContext;
-use wanaku_types::registry::{ToolEntry, ToolRegistry};
+use wanaku_types::registry::{NamespaceEntry, ToolEntry, ToolRegistry};
 
 use crate::lifecycle::{LifecycleError, Registration};
 
@@ -142,7 +142,7 @@ pub fn install(directory: &Path) -> Result<PathBuf> {
 
 /// Managed bindings are derived from the durable lifecycle reservation. Load
 /// only independently configured bindings before reconciling registrations.
-pub fn reset_managed_snapshot(path: &Path) -> Result<()> {
+pub fn reset_managed_snapshot(path: &Path, namespaces: &[NamespaceEntry]) -> Result<()> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -151,7 +151,23 @@ pub fn reset_managed_snapshot(path: &Path) -> Result<()> {
     let mut definitions: Vec<HandlerDefinition> =
         serde_json::from_slice(&bytes).context("invalid persisted handler configuration")?;
     let count = definitions.len();
-    definitions.retain(|binding| !binding.tool.labels.contains_key(GENERATED_OWNER));
+    let owners: std::collections::HashMap<_, _> = namespaces
+        .iter()
+        .filter_map(Registration::from_marker)
+        .map(|registration| {
+            (
+                registration.progressive_namespace(),
+                registration.id().to_owned(),
+            )
+        })
+        .collect();
+    definitions.retain(|binding| {
+        !binding.tool.namespace.as_ref().is_some_and(|namespace| {
+            owners
+                .get(namespace)
+                .is_some_and(|owner| owned(binding, namespace, owner))
+        })
+    });
     if definitions.len() != count {
         write_atomic(path, &serde_json::to_vec_pretty(&definitions)?)?;
     }

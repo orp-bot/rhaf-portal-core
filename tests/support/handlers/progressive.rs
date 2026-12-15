@@ -11,7 +11,6 @@ use crate::support::http::names;
 const COLLECTION: &str = "/api/rhaf/v1/forwards";
 const ITEM: &str = "/api/rhaf/v1/forwards/progressive-fixture";
 const SEARCH: &str = "/api/v1/tool-handlers/fixture-progressive/search";
-const VIRTUAL_NAMESPACE: &str = "/api/v1/namespaces/integration";
 const OWNER_LABEL: &str = "rhaf.lifecycle/generated-binding";
 
 impl Harness {
@@ -39,7 +38,6 @@ impl Harness {
         Box::pin(self.verify_facade_owner(owner)).await?;
 
         let fixture = self.start_fixture().await?;
-        self.create_paired_namespace().await?;
         tokio::time::timeout(Duration::from_secs(15), self.wait_for_managed_refresh()).await??;
         Box::pin(self.verify_progressive_catalog()).await?;
         Box::pin(self.verify_facade_owner(owner)).await?;
@@ -75,8 +73,6 @@ impl Harness {
         Box::pin(self.verify_progressive_catalog()).await?;
         self.verify_progressive_scope().await?;
         Box::pin(self.verify_progressive_call()).await?;
-        self.successful_request(Method::DELETE, VIRTUAL_NAMESPACE, None)
-            .await?;
 
         let deleted = self.successful_request(Method::DELETE, ITEM, None).await?;
         ensure!(deleted["data"]["state"] == "deleted", "{deleted}");
@@ -156,13 +152,11 @@ impl Harness {
     }
 
     async fn verify_progressive_catalog(&self) -> Result<()> {
-        let search = self
-            .progressive_read("fixture-progressive/search", json!({}))
-            .await?;
+        let search = self.progressive_read("search", json!({})).await?;
         ensure!(search["total"] == 2, "{search}");
         ensure!(names(&search["tools"])? == ["read_state", "set_state"].map(str::to_owned).into());
         let describe = self
-            .progressive_read("fixture-progressive/describe", json!({"name":"set_state"}))
+            .progressive_read("describe", json!({"name":"set_state"}))
             .await?;
         ensure!(
             describe["name"] == "set_state" && describe["inputSchema"]["type"] == "object",
@@ -175,7 +169,7 @@ impl Harness {
         let reply = self
             .http
             .rpc(
-                &self.virtual_mcp_url(),
+                &format!("http://{}/fixture-progressive/mcp", self.mcp),
                 "tools/call",
                 Some(json!({"name":name,"arguments":arguments})),
                 Some(2),
@@ -192,8 +186,8 @@ impl Harness {
         let call = self
             .http
             .call(
-                &self.virtual_mcp_url(),
-                "fixture-progressive/invoke",
+                &format!("http://{}/fixture-progressive/mcp", self.mcp),
+                "invoke",
                 progressive_invocation(
                     &json!({"target":"progressive", "value":17, "enabled":true}),
                 ),
@@ -207,15 +201,10 @@ impl Harness {
     }
 
     async fn verify_progressive_scope(&self) -> Result<()> {
-        let endpoint = format!("http://{}/fixture-progressive/mcp", self.mcp);
-        let denied = self
-            .tool_call_error(&endpoint, "describe", json!({"name":"set_state"}))
-            .await?;
-        ensure!(denied["data"]["kind"] == "denied", "{denied}");
         let invalid = self
             .tool_call_error(
-                &self.virtual_mcp_url(),
-                "fixture-progressive/invoke",
+                &format!("http://{}/fixture-progressive/mcp", self.mcp),
+                "invoke",
                 json!({"name":"set_state", "arguments":{}, "address":self.fixture_url("/mcp")}),
             )
             .await?;
